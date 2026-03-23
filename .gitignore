@@ -1,0 +1,65 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Distribution / packaging
+dist/
+build/
+*.egg-info/
+*.egg
+*.whl
+
+# Virtual environments
+.env
+.venv/
+env/
+venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# OMNI application data
+.omni-downloader/
+config.json
+cookies.txt
+*.db
+*.db-wal
+*.db-shm
+
+# Download artifacts
+*.part
+*.ytdl
+*.temp
+
+# Node
+node_modules/
+
+# Claude
+.claude/
+
+# Private dev docs
+private/
+
+# PyInstaller
+*.spec
+
+# Pytest
+.pytest_cache/
+
+# Logs
+*.log
+
+# Secrets
+.env
+.env.*

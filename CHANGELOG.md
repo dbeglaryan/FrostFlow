@@ -1,0 +1,71 @@
+# Changelog
+
+## 3.0.0 (2026-03-23)
+
+Initial public release.
+
+### Core Engine
+- Multi-connection parallel downloads (up to 32 connections per file)
+- AIMD adaptive buffer scaling with 50ms target latency
+- Write-ahead buffering (128MB pool) for async disk I/O
+- IDM-style work-stealing for slower chunks
+- Pause/resume with chunk-level persistence in SQLite
+- Resume interrupted downloads on app restart
+- Auto-retry failed downloads
+- Bandwidth limiting (global and per-download)
+- SHA-256 hash verification on completion
+- Duplicate detection before download
+
+### Video and Media
+- YouTube, Instagram, TikTok, Twitter, and 1000+ sites via yt-dlp
+- YouTube playlist support with video selection and quality picker
+- Subtitle download with language selection
+- Audio extraction (MP3) from any video
+- Muted video download option
+- Social media auto-download (skip quality picker)
+- aria2c acceleration (16 connections per fragment)
+- Browser cookie extraction via Chrome DevTools Protocol
+
+### Website Intelligence
+- Website Scanner: deep media detection (lazy-load, srcset, JSON-LD, CSS backgrounds, iframe embeds)
+- Site Crawler: BFS with configurable depth, robots.txt compliance
+- HTML Analyzer: paste raw source to find hidden media, detect DRM/CAPTCHA/obfuscation/fingerprinting
+
+### Developer Tools
+- REST API with endpoints for download, scan, crawl, status, cancel
+- CLI with 12 commands, rich progress bars, JSON output mode, exit codes
+- cURL import (parse headers, cookies, auth tokens)
+- Request inspector (probe URL for headers, redirects, SSL, range support)
+- Custom HTTP headers per download
+- Post-download shell hooks with pattern matching and variable substitution
+- Webhook notifications (POST JSON on completion)
+- Download history export (CSV/JSON)
+
+### UI/UX
+- Light and dark mode with localStorage persistence
+- Ludicrous Mode (disable animations for max performance)
+- Onboarding flow for first-time users
+- Right-click context menu on download cards
+- Download type icons (video/audio/image/document/archive)
+- Tabbed settings (General, Video, Compression, Developer)
+- About dialog with system info
+- Keyboard shortcuts modal
+- Window title shows download progress
+- Batch URL paste with preview modal
+- Download speed test
+- Statistics dashboard (lifetime stats, top domains, activity chart)
+- Notification sound options (chime, bell, success, none)
+- Drag-and-drop URL support
+- URL input contextual helper text
+
+### File Management
+- Auto-categorize downloads by file type
+- Smart folder organization with custom naming rules
+- Video compression (H.265/H.264 via ffmpeg)
+- Image compression (WebP/JPEG via Pillow)
+- Download scheduling
+
+### Security Fixes
+- Command injection prevention in post-download hooks (shlex.quote)
+- Webhook URL scheme validation (SSRF prevention)
+- Cross-platform path handling (no hardcoded Windows paths)

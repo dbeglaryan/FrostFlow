@@ -1,0 +1,2680 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <title>OMNI - Universal Download Engine</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="text/javascript" src="/eel.js"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        omni: {
+                            50: '#edfffe',
+                            100: '#c0fffc',
+                            200: '#81fef9',
+                            300: '#3af8f2',
+                            400: '#0ee5e2',
+                            500: '#00c9c9',
+                            600: '#009fa5',
+                            700: '#037e84',
+                            800: '#0a636a',
+                            900: '#0d5259',
+                        },
+                        surface: {
+                            50: '#f8fafc',
+                            100: '#f1f5f9',
+                            800: '#0f1729',
+                            850: '#0b1120',
+                            900: '#070d19',
+                            950: '#040812',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap');
+
+        :root {
+            --omni-primary: #00c9c9;
+            --omni-primary-light: #0ee5e2;
+            --omni-primary-bright: #3af8f2;
+            --omni-glow: rgba(0, 201, 201, 0.15);
+            --omni-glow-strong: rgba(0, 201, 201, 0.3);
+            --surface-deep: #040812;
+            --surface-dark: #070d19;
+            --surface-mid: #0b1120;
+            --surface-card: #0f1729;
+            --glass-bg: rgba(15, 23, 41, 0.7);
+            --glass-border: rgba(255,255,255,0.06);
+            --success: #22c55e;
+            --warning: #eab308;
+            --error: #ef4444;
+            --transition-smooth: cubic-bezier(0.4, 0, 0.2, 1);
+            --transition-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+
+        * { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+        body { background: var(--surface-deep); }
+
+        /* Glass morphism */
+        .glass {
+            background: var(--glass-bg);
+            backdrop-filter: blur(24px) saturate(1.2);
+            -webkit-backdrop-filter: blur(24px) saturate(1.2);
+            border: 1px solid var(--glass-border);
+        }
+
+        .glass-card {
+            background: rgba(15, 23, 41, 0.5);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255,255,255,0.05);
+            transition: all 0.3s var(--transition-smooth);
+        }
+        .glass-card:hover {
+            border-color: var(--omni-glow);
+            box-shadow: 0 8px 32px rgba(0, 201, 201, 0.06), 0 0 0 1px rgba(0, 201, 201, 0.05);
+            transform: translateY(-1px);
+        }
+
+        .glow-input:focus {
+            box-shadow: 0 0 0 2px var(--omni-glow-strong), 0 0 20px rgba(0, 201, 201, 0.08);
+            border-color: rgba(0, 201, 201, 0.4);
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, var(--omni-primary), var(--omni-primary-light));
+            transition: all 0.2s ease;
+            position: relative;
+            overflow: hidden;
+        }
+        .btn-primary::after {
+            content: '';
+            position: absolute;
+            inset: 0;
+            background: linear-gradient(135deg, transparent, rgba(255,255,255,0.1));
+            opacity: 0;
+            transition: opacity 0.2s;
+        }
+        .btn-primary:hover::after { opacity: 1; }
+        .btn-primary:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 4px 24px rgba(0, 201, 201, 0.4), 0 0 0 1px rgba(0, 201, 201, 0.2);
+        }
+        .btn-primary:active { transform: translateY(0); }
+
+        .btn-ghost {
+            transition: all 0.2s ease;
+            position: relative;
+        }
+        .btn-ghost:hover {
+            background: rgba(255,255,255,0.05);
+        }
+        .btn-ghost:active { transform: scale(0.97); }
+
+        /* Progress bars */
+        .progress-bar {
+            background: linear-gradient(90deg, var(--omni-primary), var(--omni-primary-light), var(--omni-primary-bright));
+            background-size: 200% 100%;
+            animation: shimmer 2s ease-in-out infinite;
+            transition: width 0.3s ease;
+        }
+        @keyframes shimmer {
+            0%, 100% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+        }
+
+        .progress-track {
+            background: rgba(255,255,255,0.03);
+        }
+
+        /* Chunk visualization */
+        .chunk-viz {
+            display: flex;
+            gap: 1px;
+            height: 3px;
+            border-radius: 2px;
+            overflow: hidden;
+        }
+        .chunk-segment {
+            flex: 1;
+            background: rgba(255,255,255,0.05);
+            transition: background 0.3s ease;
+        }
+        .chunk-segment.active {
+            background: rgba(0, 201, 201, 0.6);
+            animation: pulse-chunk 1.5s ease-in-out infinite;
+        }
+        .chunk-segment.done {
+            background: var(--omni-primary);
+        }
+        @keyframes pulse-chunk {
+            0%, 100% { opacity: 0.6; }
+            50% { opacity: 1; }
+        }
+
+        /* Animations */
+        .fade-in {
+            animation: fadeIn 0.4s var(--transition-smooth);
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .slide-in-right {
+            animation: slideInRight 0.35s var(--transition-smooth);
+        }
+        @keyframes slideInRight {
+            from { opacity: 0; transform: translateX(20px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+
+        .scale-in {
+            animation: scaleIn 0.3s var(--transition-bounce);
+        }
+        @keyframes scaleIn {
+            from { opacity: 0; transform: scale(0.9); }
+            to { opacity: 1; transform: scale(1); }
+        }
+
+        .stat-value {
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* Status indicators */
+        .status-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+        }
+        .status-dot.active {
+            background: var(--omni-primary-light);
+            box-shadow: 0 0 8px rgba(14, 229, 226, 0.6);
+            animation: pulse-dot 2s ease-in-out infinite;
+        }
+        .status-dot.completed { background: var(--success); }
+        .status-dot.error { background: var(--error); }
+        .status-dot.paused { background: var(--warning); }
+        .status-dot.queued { background: #6b7280; }
+
+        @keyframes pulse-dot {
+            0%, 100% { box-shadow: 0 0 4px rgba(14, 229, 226, 0.4); }
+            50% { box-shadow: 0 0 12px rgba(14, 229, 226, 0.8); }
+        }
+
+        /* Background */
+        .bg-grid {
+            background-image: radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px);
+            background-size: 24px 24px;
+        }
+
+        /* Scrollbar */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 3px; }
+        ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.15); }
+
+        /* Tabs */
+        .tab-btn {
+            transition: all 0.2s ease;
+            border-bottom: 2px solid transparent;
+            position: relative;
+        }
+        .tab-btn.active {
+            color: var(--omni-primary-light);
+            border-bottom-color: var(--omni-primary-light);
+        }
+        .tab-btn .tab-badge {
+            position: absolute;
+            top: 0;
+            right: -12px;
+            min-width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: var(--omni-primary);
+            color: var(--surface-deep);
+            font-size: 10px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0 4px;
+            transform: scale(0);
+            transition: transform 0.2s var(--transition-bounce);
+        }
+        .tab-btn .tab-badge.visible {
+            transform: scale(1);
+        }
+
+        /* Modals */
+        .modal-overlay {
+            background: rgba(4, 8, 18, 0.85);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+        }
+
+        .speed-graph {
+            position: relative;
+            height: 40px;
+        }
+        .speed-graph canvas {
+            width: 100%;
+            height: 100%;
+        }
+
+        /* Scanner Styles */
+        .scanner-cat-btn {
+            padding: 4px 10px;
+            border-radius: 6px;
+            font-size: 11px;
+            font-weight: 500;
+            color: #9ca3af;
+            background: rgba(15, 23, 41, 0.5);
+            border: 1px solid rgba(255,255,255,0.05);
+            cursor: pointer;
+            transition: all 0.2s ease;
+            white-space: nowrap;
+        }
+        .scanner-cat-btn:hover {
+            color: #e5e7eb;
+            border-color: rgba(255,255,255,0.1);
+        }
+        .scanner-cat-btn.active {
+            color: var(--omni-primary-light);
+            background: rgba(0, 201, 201, 0.1);
+            border-color: var(--omni-glow-strong);
+        }
+        .scanner-cat-count {
+            font-size: 10px;
+            opacity: 0.6;
+            margin-left: 2px;
+        }
+
+        .scanner-card {
+            background: rgba(15, 23, 41, 0.5);
+            backdrop-filter: blur(16px);
+            border: 1px solid rgba(255,255,255,0.05);
+            border-radius: 12px;
+            overflow: hidden;
+            transition: all 0.3s var(--transition-smooth);
+            cursor: pointer;
+            position: relative;
+        }
+        .scanner-card:hover {
+            border-color: rgba(0, 201, 201, 0.2);
+            box-shadow: 0 8px 32px rgba(0, 201, 201, 0.06);
+            transform: translateY(-4px);
+        }
+        .scanner-card.selected {
+            border-color: rgba(0, 201, 201, 0.4);
+            box-shadow: 0 0 20px rgba(0, 201, 201, 0.1);
+        }
+
+        .scanner-card-checkbox {
+            position: absolute;
+            top: 8px;
+            left: 8px;
+            z-index: 10;
+            width: 18px;
+            height: 18px;
+            border-radius: 4px;
+            border: 1.5px solid rgba(255,255,255,0.2);
+            background: rgba(4, 8, 18, 0.7);
+            backdrop-filter: blur(4px);
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.2s ease;
+        }
+        .scanner-card-checkbox:hover {
+            border-color: rgba(0, 201, 201, 0.5);
+        }
+        .scanner-card.selected .scanner-card-checkbox {
+            background: var(--omni-primary);
+            border-color: var(--omni-primary);
+        }
+
+        .scanner-thumb {
+            height: 150px;
+            background: rgba(7, 13, 25, 0.8);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+            position: relative;
+        }
+        .scanner-thumb img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transition: transform 0.4s var(--transition-smooth);
+        }
+        .scanner-card:hover .scanner-thumb img {
+            transform: scale(1.05);
+        }
+        .scanner-thumb-icon {
+            font-size: 32px;
+            opacity: 0.4;
+        }
+
+        .scanner-type-badge {
+            display: inline-block;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 10px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+        }
+        .badge-images { background: rgba(59, 130, 246, 0.15); color: #60a5fa; }
+        .badge-videos { background: rgba(168, 85, 247, 0.15); color: #c084fc; }
+        .badge-audio { background: rgba(236, 72, 153, 0.15); color: #f472b6; }
+        .badge-documents { background: rgba(234, 179, 8, 0.15); color: #facc15; }
+        .badge-archives { background: rgba(249, 115, 22, 0.15); color: #fb923c; }
+        .badge-other { background: rgba(107, 114, 128, 0.15); color: #9ca3af; }
+
+        .scanner-play-overlay {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0,0,0,0.3);
+        }
+        .scanner-play-overlay svg {
+            width: 40px;
+            height: 40px;
+            color: rgba(255,255,255,0.7);
+            filter: drop-shadow(0 2px 8px rgba(0,0,0,0.5));
+        }
+
+        /* Image preview tooltip */
+        .scanner-card .preview-tooltip {
+            display: none;
+            position: absolute;
+            bottom: calc(100% + 8px);
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 100;
+            background: var(--surface-card);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 12px;
+            padding: 4px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.5);
+            pointer-events: none;
+        }
+        .scanner-card:hover .preview-tooltip {
+            display: block;
+            animation: tooltipIn 0.2s var(--transition-smooth);
+        }
+        @keyframes tooltipIn {
+            from { opacity: 0; transform: translateX(-50%) translateY(4px); }
+            to { opacity: 1; transform: translateX(-50%) translateY(0); }
+        }
+        .preview-tooltip img {
+            max-width: 280px;
+            max-height: 200px;
+            border-radius: 8px;
+            object-fit: contain;
+        }
+
+        /* Crawler styles */
+        .crawler-page-card {
+            background: rgba(15, 23, 41, 0.5);
+            border: 1px solid rgba(255,255,255,0.05);
+            border-radius: 10px;
+            padding: 12px 16px;
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        .crawler-page-card:hover {
+            border-color: rgba(168, 85, 247, 0.2);
+            background: rgba(15, 23, 41, 0.7);
+        }
+        .crawler-page-card.selected {
+            border-color: rgba(168, 85, 247, 0.4);
+            background: rgba(168, 85, 247, 0.05);
+        }
+        .crawler-page-card .page-checkbox {
+            width: 16px; height: 16px; border-radius: 4px;
+            border: 1.5px solid rgba(255,255,255,0.2);
+            background: rgba(4, 8, 18, 0.7);
+            display: flex; align-items: center; justify-content: center;
+            flex-shrink: 0; margin-top: 2px;
+        }
+        .crawler-page-card.selected .page-checkbox {
+            background: #a855f7; border-color: #a855f7;
+        }
+        .depth-badge {
+            display: inline-block; padding: 1px 6px; border-radius: 4px;
+            font-size: 10px; font-weight: 600;
+            background: rgba(168, 85, 247, 0.15); color: #c084fc;
+        }
+        .resource-hint-badge {
+            display: inline-block; padding: 1px 6px; border-radius: 4px;
+            font-size: 10px; font-weight: 500;
+            background: rgba(0, 201, 201, 0.15); color: var(--omni-primary-light);
+        }
+
+        /* Drag & Drop Overlay */
+        .drop-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 9999;
+            background: rgba(4, 8, 18, 0.92);
+            backdrop-filter: blur(12px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.25s ease;
+        }
+        .drop-overlay.active {
+            opacity: 1;
+            pointer-events: all;
+        }
+        .drop-zone-inner {
+            width: 480px;
+            height: 320px;
+            border: 2px dashed rgba(0, 201, 201, 0.4);
+            border-radius: 24px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 16px;
+            position: relative;
+            animation: dropPulse 2s ease-in-out infinite;
+        }
+        @keyframes dropPulse {
+            0%, 100% { border-color: rgba(0, 201, 201, 0.3); box-shadow: 0 0 40px rgba(0, 201, 201, 0.05); }
+            50% { border-color: rgba(0, 201, 201, 0.6); box-shadow: 0 0 60px rgba(0, 201, 201, 0.12); }
+        }
+        .drop-icon {
+            width: 64px;
+            height: 64px;
+            border-radius: 20px;
+            background: rgba(0, 201, 201, 0.1);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            animation: dropBounce 1.5s ease-in-out infinite;
+        }
+        @keyframes dropBounce {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-8px); }
+        }
+
+        /* Download Queue Panel */
+        .queue-panel {
+            position: fixed;
+            right: 0;
+            top: 0;
+            bottom: 0;
+            width: 320px;
+            z-index: 40;
+            background: rgba(7, 13, 25, 0.95);
+            backdrop-filter: blur(24px);
+            border-left: 1px solid rgba(255,255,255,0.06);
+            transform: translateX(100%);
+            transition: transform 0.35s var(--transition-smooth);
+            display: flex;
+            flex-direction: column;
+        }
+        .queue-panel.open {
+            transform: translateX(0);
+        }
+        .queue-stat-card {
+            background: rgba(15, 23, 41, 0.6);
+            border: 1px solid rgba(255,255,255,0.04);
+            border-radius: 10px;
+            padding: 10px 14px;
+            text-align: center;
+        }
+        .queue-stat-value {
+            font-size: 20px;
+            font-weight: 800;
+            font-variant-numeric: tabular-nums;
+            line-height: 1.2;
+        }
+
+        /* Context Menu */
+        .context-menu {
+            position: fixed;
+            z-index: 9000;
+            min-width: 180px;
+            background: rgba(15, 23, 41, 0.95);
+            backdrop-filter: blur(20px);
+            border: 1px solid rgba(255,255,255,0.08);
+            border-radius: 10px;
+            padding: 4px;
+            box-shadow: 0 16px 48px rgba(0,0,0,0.5);
+            animation: ctxIn 0.15s var(--transition-smooth);
+        }
+        @keyframes ctxIn {
+            from { opacity: 0; transform: scale(0.95); }
+            to { opacity: 1; transform: scale(1); }
+        }
+        .context-menu-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-size: 12px;
+            color: #d1d5db;
+            cursor: pointer;
+            transition: background 0.15s;
+        }
+        .context-menu-item:hover {
+            background: rgba(0, 201, 201, 0.1);
+            color: #fff;
+        }
+        .context-menu-item.danger { color: #f87171; }
+        .context-menu-item.danger:hover { background: rgba(239, 68, 68, 0.1); }
+        .context-menu-divider {
+            height: 1px;
+            background: rgba(255,255,255,0.06);
+            margin: 4px 0;
+        }
+        .ctx-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            padding: 6px 14px;
+            font-size: 12px;
+            color: #d1d5db;
+            text-align: left;
+            transition: background 0.15s;
+            cursor: pointer;
+            border: none;
+            background: none;
+        }
+        .ctx-item:hover {
+            background: rgba(0, 201, 201, 0.1);
+            color: #0ee5e2;
+        }
+        .ctx-danger:hover {
+            background: rgba(239, 68, 68, 0.1);
+            color: #ef4444;
+        }
+        .ctx-divider {
+            height: 1px;
+            background: rgba(255,255,255,0.06);
+            margin: 4px 0;
+        }
+
+        /* Toast improvements */
+        .toast {
+            backdrop-filter: blur(20px);
+            border-radius: 10px;
+            padding: 12px 16px;
+            font-size: 13px;
+            border: 1px solid;
+            max-width: 360px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            animation: toastIn 0.35s var(--transition-bounce);
+            box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+        }
+        @keyframes toastIn {
+            from { opacity: 0; transform: translateX(24px) scale(0.95); }
+            to { opacity: 1; transform: translateX(0) scale(1); }
+        }
+        .toast-info {
+            background: rgba(15, 23, 41, 0.9);
+            border-color: rgba(0, 201, 201, 0.3);
+            color: var(--omni-primary-light);
+        }
+        .toast-success {
+            background: rgba(15, 41, 23, 0.9);
+            border-color: rgba(34, 197, 94, 0.3);
+            color: #4ade80;
+        }
+        .toast-warning {
+            background: rgba(41, 35, 15, 0.9);
+            border-color: rgba(234, 179, 8, 0.3);
+            color: #facc15;
+        }
+        .toast-error {
+            background: rgba(41, 15, 15, 0.9);
+            border-color: rgba(239, 68, 68, 0.3);
+            color: #f87171;
+        }
+
+        /* Header icon button with badge */
+        .icon-btn {
+            position: relative;
+            padding: 8px;
+            border-radius: 8px;
+            transition: all 0.2s ease;
+            color: #9ca3af;
+        }
+        .icon-btn:hover {
+            background: rgba(255,255,255,0.05);
+            color: #e5e7eb;
+        }
+        .icon-btn.active {
+            color: var(--omni-primary-light);
+            background: rgba(0, 201, 201, 0.1);
+        }
+        .icon-btn .badge {
+            position: absolute;
+            top: 2px;
+            right: 2px;
+            min-width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            background: var(--omni-primary);
+            color: var(--surface-deep);
+            font-size: 9px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0 3px;
+            transform: scale(0);
+            transition: transform 0.2s var(--transition-bounce);
+        }
+        .icon-btn .badge.visible {
+            transform: scale(1);
+        }
+
+        /* Scheduler Modal */
+        .scheduler-item {
+            background: rgba(15, 23, 41, 0.5);
+            border: 1px solid rgba(255,255,255,0.05);
+            border-radius: 10px;
+            padding: 12px 16px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            transition: all 0.2s ease;
+        }
+        .scheduler-item:hover {
+            border-color: rgba(255,255,255,0.1);
+            background: rgba(15, 23, 41, 0.7);
+        }
+        .countdown-badge {
+            font-size: 11px;
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+            padding: 2px 8px;
+            border-radius: 6px;
+            background: rgba(0, 201, 201, 0.1);
+            color: var(--omni-primary-light);
+            border: 1px solid rgba(0, 201, 201, 0.2);
+        }
+
+        /* Footer */
+        .app-footer {
+            background: rgba(7, 13, 25, 0.5);
+            border-top: 1px solid rgba(255,255,255,0.04);
+        }
+        .footer-kbd {
+            display: inline-flex;
+            align-items: center;
+            gap: 2px;
+            font-size: 10px;
+            color: #6b7280;
+        }
+        .footer-kbd kbd {
+            background: rgba(255,255,255,0.06);
+            border: 1px solid rgba(255,255,255,0.08);
+            border-radius: 4px;
+            padding: 1px 5px;
+            font-size: 10px;
+            font-family: 'Inter', sans-serif;
+            color: #9ca3af;
+        }
+
+        /* Download filter bar */
+        .filter-bar {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .filter-pill {
+            padding: 4px 10px;
+            border-radius: 6px;
+            font-size: 11px;
+            font-weight: 500;
+            color: #6b7280;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            border: 1px solid transparent;
+        }
+        .filter-pill:hover { color: #9ca3af; }
+        .filter-pill.active {
+            color: var(--omni-primary-light);
+            background: rgba(0, 201, 201, 0.08);
+            border-color: rgba(0, 201, 201, 0.15);
+        }
+
+        /* Compression progress */
+        .compress-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 10px;
+            border-radius: 6px;
+            font-size: 11px;
+            font-weight: 500;
+            color: #a78bfa;
+            background: rgba(167, 139, 250, 0.1);
+            border: 1px solid rgba(167, 139, 250, 0.2);
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        .compress-btn:hover {
+            background: rgba(167, 139, 250, 0.15);
+            border-color: rgba(167, 139, 250, 0.3);
+        }
+
+        /* Retry button */
+        .retry-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 10px;
+            border-radius: 6px;
+            font-size: 11px;
+            font-weight: 500;
+            color: #facc15;
+            background: rgba(234, 179, 8, 0.1);
+            border: 1px solid rgba(234, 179, 8, 0.2);
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        .retry-btn:hover {
+            background: rgba(234, 179, 8, 0.15);
+            border-color: rgba(234, 179, 8, 0.3);
+        }
+
+        /* Logo animation */
+        .logo-mark {
+            position: relative;
+            overflow: hidden;
+        }
+        .logo-mark::after {
+            content: '';
+            position: absolute;
+            top: -50%;
+            left: -50%;
+            width: 200%;
+            height: 200%;
+            background: conic-gradient(from 0deg, transparent, rgba(255,255,255,0.1), transparent 30%);
+            animation: logoSpin 4s linear infinite;
+        }
+        @keyframes logoSpin {
+            to { transform: rotate(360deg); }
+        }
+
+        /* Bandwidth mini chart */
+        .mini-chart {
+            width: 80px;
+            height: 24px;
+        }
+        .mini-chart canvas {
+            width: 100%;
+            height: 100%;
+        }
+
+        /* Custom Tooltips */
+        /* Native title tooltips used — custom CSS tooltips removed for cleaner UX */
+
+        /* Onboarding Modal */
+        .onboarding-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 9999;
+            background: rgba(4, 8, 18, 0.92);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            animation: fadeIn 0.4s var(--transition-smooth);
+        }
+        .onboarding-card {
+            width: 520px;
+            max-width: 90vw;
+            background: var(--glass-bg);
+            backdrop-filter: blur(24px) saturate(1.2);
+            border: 1px solid var(--glass-border);
+            border-radius: 24px;
+            padding: 40px;
+            animation: scaleIn 0.3s var(--transition-bounce);
+        }
+        .onboarding-slide {
+            display: none;
+        }
+        .onboarding-slide.active {
+            display: block;
+            animation: fadeIn 0.35s var(--transition-smooth);
+        }
+        .onboarding-dots {
+            display: flex;
+            gap: 8px;
+            justify-content: center;
+        }
+        .onboarding-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: rgba(255,255,255,0.15);
+            transition: all 0.3s ease;
+        }
+        .onboarding-dot.active {
+            background: var(--omni-primary-light);
+            box-shadow: 0 0 8px rgba(14, 229, 226, 0.5);
+        }
+        .onboarding-feature-card {
+            background: rgba(15, 23, 41, 0.6);
+            border: 1px solid rgba(255,255,255,0.05);
+            border-radius: 12px;
+            padding: 16px;
+            text-align: center;
+            transition: all 0.2s ease;
+        }
+        .onboarding-feature-card:hover {
+            border-color: rgba(0, 201, 201, 0.2);
+            background: rgba(15, 23, 41, 0.8);
+        }
+        .onboarding-step {
+            display: flex;
+            align-items: flex-start;
+            gap: 14px;
+            padding: 10px 0;
+        }
+        .onboarding-step-num {
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            background: rgba(0, 201, 201, 0.15);
+            color: var(--omni-primary-light);
+            font-size: 13px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .onboarding-tip {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 12px;
+            background: rgba(15, 23, 41, 0.5);
+            border: 1px solid rgba(255,255,255,0.04);
+            border-radius: 8px;
+        }
+        .onboarding-tip kbd {
+            background: rgba(0, 201, 201, 0.12);
+            border: 1px solid rgba(0, 201, 201, 0.2);
+            border-radius: 5px;
+            padding: 2px 7px;
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--omni-primary-light);
+            font-family: 'Inter', sans-serif;
+            white-space: nowrap;
+        }
+
+        /* URL helper text */
+        .url-helper {
+            transition: opacity 0.2s ease, color 0.2s ease;
+        }
+
+        /* Empty state action cards */
+        .empty-action-card {
+            background: rgba(15, 23, 41, 0.5);
+            border: 1px solid rgba(255,255,255,0.05);
+            border-radius: 12px;
+            padding: 20px 16px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.25s var(--transition-smooth);
+        }
+        .empty-action-card:hover {
+            border-color: rgba(0, 201, 201, 0.25);
+            background: rgba(15, 23, 41, 0.7);
+            transform: translateY(-2px);
+            box-shadow: 0 8px 24px rgba(0, 201, 201, 0.06);
+        }
+        .empty-action-icon {
+            width: 40px;
+            height: 40px;
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin: 0 auto 10px;
+        }
+
+        /* Stat label */
+        .stat-label {
+            font-size: 9px;
+            color: #4b5563;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            line-height: 1;
+            margin-top: 1px;
+        }
+
+        /* ── Light Mode ── */
+        html:not(.dark) body {
+            background: #f0f2f5;
+        }
+        html:not(.dark) .bg-grid {
+            background-image: radial-gradient(rgba(0,0,0,0.06) 1px, transparent 1px);
+        }
+        html:not(.dark) .glass {
+            background: rgba(255, 255, 255, 0.85);
+            border: 1px solid rgba(0,0,0,0.08);
+        }
+        html:not(.dark) .glass-card {
+            background: rgba(255, 255, 255, 0.7);
+            border: 1px solid rgba(0,0,0,0.06);
+        }
+        html:not(.dark) .glass-card:hover {
+            border-color: rgba(0, 201, 201, 0.3);
+            box-shadow: 0 0 30px rgba(0, 201, 201, 0.08);
+        }
+        html:not(.dark) .progress-track {
+            background: rgba(0,0,0,0.06);
+        }
+        html:not(.dark) .chunk-segment {
+            background: rgba(0,0,0,0.05);
+        }
+        html:not(.dark) .modal-overlay {
+            background: rgba(0, 0, 0, 0.3);
+        }
+        html:not(.dark) .scanner-card {
+            background: rgba(255, 255, 255, 0.8);
+            border: 1px solid rgba(0,0,0,0.06);
+        }
+        html:not(.dark) .scanner-card:hover {
+            border-color: rgba(0, 201, 201, 0.3);
+            background: rgba(255, 255, 255, 0.9);
+        }
+        html:not(.dark) .crawler-page-card {
+            background: rgba(255, 255, 255, 0.8);
+            border: 1px solid rgba(0,0,0,0.06);
+        }
+        html:not(.dark) .crawler-page-card:hover {
+            border-color: rgba(168, 85, 247, 0.2);
+            background: rgba(255, 255, 255, 0.95);
+        }
+        html:not(.dark) .scanner-thumb {
+            background: #f1f5f9;
+        }
+        html:not(.dark) .scanner-cat-btn {
+            background: rgba(255, 255, 255, 0.7);
+            border: 1px solid rgba(0,0,0,0.06);
+            color: #64748b;
+        }
+        html:not(.dark) .scanner-cat-btn:hover {
+            color: #334155;
+            border-color: rgba(0,0,0,0.12);
+        }
+        html:not(.dark) .scanner-card-checkbox {
+            border-color: rgba(0,0,0,0.2);
+            background: rgba(255,255,255,0.9);
+        }
+        html:not(.dark) .crawler-page-card .page-checkbox {
+            border-color: rgba(0,0,0,0.2);
+            background: rgba(255,255,255,0.9);
+        }
+
+        /* Light mode text overrides */
+        html:not(.dark) .text-gray-200 { color: #1e293b; }
+        html:not(.dark) .text-gray-300 { color: #334155; }
+        html:not(.dark) .text-gray-400 { color: #475569; }
+        html:not(.dark) .text-gray-500 { color: #64748b; }
+        html:not(.dark) .text-gray-600 { color: #94a3b8; }
+        html:not(.dark) .text-white { color: #0f172a; }
+
+        /* Light mode input backgrounds */
+        html:not(.dark) .bg-surface-900 {
+            background: #ffffff;
+        }
+        html:not(.dark) .bg-surface-850 {
+            background: #f8fafc;
+        }
+        html:not(.dark) .bg-surface-800 {
+            background: #f1f5f9;
+        }
+        /* Fix Tailwind opacity variants in light mode */
+        html:not(.dark) [class*="bg-surface-900/"] {
+            background: rgba(255, 255, 255, 0.9) !important;
+        }
+        html:not(.dark) [class*="border-white/"] {
+            border-color: rgba(0, 0, 0, 0.1) !important;
+        }
+        html:not(.dark) [class*="bg-white/"] {
+            background-color: rgba(0, 0, 0, 0.04);
+        }
+        html:not(.dark) [class*="hover:bg-white/5"]:hover,
+        html:not(.dark) [class*="hover:bg-white/"]:hover {
+            background-color: rgba(0, 0, 0, 0.06) !important;
+        }
+        html:not(.dark) .glow-input {
+            background: #ffffff !important;
+            border-color: rgba(0, 0, 0, 0.12) !important;
+            color: #1e293b;
+        }
+        html:not(.dark) .glow-input::placeholder {
+            color: #94a3b8;
+        }
+
+        /* Light mode scrollbar */
+        html:not(.dark) ::-webkit-scrollbar-thumb {
+            background: rgba(0,0,0,0.15);
+        }
+        html:not(.dark) ::-webkit-scrollbar-thumb:hover {
+            background: rgba(0,0,0,0.25);
+        }
+
+        /* Light mode toasts */
+        html:not(.dark) .toast-info {
+            background: rgba(255, 255, 255, 0.95);
+            border-color: rgba(0, 201, 201, 0.3);
+            color: #0e7490;
+        }
+        html:not(.dark) .toast-success {
+            background: rgba(255, 255, 255, 0.95);
+            border-color: rgba(34, 197, 94, 0.3);
+            color: #15803d;
+        }
+        html:not(.dark) .toast-warning {
+            background: rgba(255, 255, 255, 0.95);
+            border-color: rgba(234, 179, 8, 0.3);
+            color: #a16207;
+        }
+        html:not(.dark) .toast-error {
+            background: rgba(255, 255, 255, 0.95);
+            border-color: rgba(239, 68, 68, 0.3);
+            color: #dc2626;
+        }
+
+        /* Light mode icon buttons */
+        html:not(.dark) .icon-btn {
+            color: #64748b;
+        }
+        html:not(.dark) .icon-btn:hover {
+            background: rgba(0,0,0,0.05);
+            color: #334155;
+        }
+
+        /* Light mode tab buttons */
+        html:not(.dark) .tab-btn {
+            color: #64748b;
+        }
+
+        /* Light mode context menu */
+        html:not(.dark) .context-menu {
+            background: rgba(255, 255, 255, 0.95);
+            border: 1px solid rgba(0,0,0,0.08);
+            box-shadow: 0 16px 48px rgba(0,0,0,0.15);
+        }
+        html:not(.dark) .context-menu-item {
+            color: #334155;
+        }
+        html:not(.dark) .context-menu-item:hover {
+            background: rgba(0, 201, 201, 0.08);
+            color: #0f172a;
+        }
+        html:not(.dark) .context-menu-divider {
+            background: rgba(0,0,0,0.06);
+        }
+        html:not(.dark) .ctx-item { color: #475569; }
+        html:not(.dark) .ctx-item:hover { background: rgba(0, 201, 201, 0.08); color: #009fa5; }
+        html:not(.dark) .ctx-danger:hover { background: rgba(239, 68, 68, 0.08); color: #dc2626; }
+        html:not(.dark) .ctx-divider { background: rgba(0,0,0,0.06); }
+
+        /* Light mode queue panel */
+        html:not(.dark) .queue-panel {
+            background: rgba(255, 255, 255, 0.95);
+            border-left: 1px solid rgba(0,0,0,0.06);
+        }
+        html:not(.dark) .queue-stat-card {
+            background: rgba(241, 245, 249, 0.8);
+            border: 1px solid rgba(0,0,0,0.04);
+        }
+
+        /* Light mode scheduler items */
+        html:not(.dark) .scheduler-item {
+            background: rgba(255, 255, 255, 0.7);
+            border: 1px solid rgba(0,0,0,0.06);
+        }
+        html:not(.dark) .scheduler-item:hover {
+            border-color: rgba(0,0,0,0.1);
+            background: rgba(255, 255, 255, 0.9);
+        }
+
+        /* Light mode filter pills */
+        html:not(.dark) .filter-pill {
+            color: #94a3b8;
+        }
+        html:not(.dark) .filter-pill:hover {
+            color: #64748b;
+        }
+
+        /* Light mode footer */
+        html:not(.dark) .app-footer {
+            background: rgba(255, 255, 255, 0.5);
+            border-top: 1px solid rgba(0,0,0,0.04);
+        }
+        html:not(.dark) .footer-kbd kbd {
+            background: rgba(0,0,0,0.05);
+            border: 1px solid rgba(0,0,0,0.08);
+            color: #64748b;
+        }
+
+        /* Light mode tooltips removed — using native title attributes */
+
+        /* Light mode onboarding */
+        html:not(.dark) .onboarding-overlay {
+            background: rgba(255, 255, 255, 0.85);
+        }
+        html:not(.dark) .onboarding-card {
+            background: rgba(255, 255, 255, 0.9);
+            border: 1px solid rgba(0,0,0,0.08);
+        }
+        html:not(.dark) .onboarding-feature-card {
+            background: rgba(241, 245, 249, 0.8);
+            border: 1px solid rgba(0,0,0,0.05);
+        }
+        html:not(.dark) .onboarding-feature-card:hover {
+            border-color: rgba(0, 201, 201, 0.2);
+            background: rgba(241, 245, 249, 1);
+        }
+        html:not(.dark) .onboarding-dot {
+            background: rgba(0,0,0,0.12);
+        }
+        html:not(.dark) .onboarding-tip {
+            background: rgba(241, 245, 249, 0.8);
+            border: 1px solid rgba(0,0,0,0.04);
+        }
+
+        /* Light mode empty state cards */
+        html:not(.dark) .empty-action-card {
+            background: rgba(255, 255, 255, 0.7);
+            border: 1px solid rgba(0,0,0,0.06);
+        }
+        html:not(.dark) .empty-action-card:hover {
+            border-color: rgba(0, 201, 201, 0.25);
+            background: rgba(255, 255, 255, 0.9);
+        }
+
+        /* Light mode drop overlay */
+        html:not(.dark) .drop-overlay {
+            background: rgba(255, 255, 255, 0.92);
+        }
+
+        /* Light mode preview tooltip */
+        html:not(.dark) .scanner-card .preview-tooltip {
+            background: #ffffff;
+            border: 1px solid rgba(0,0,0,0.08);
+            box-shadow: 0 20px 60px rgba(0,0,0,0.15);
+        }
+
+        /* Light mode misc overrides */
+        html:not(.dark) .btn-ghost:hover {
+            background: rgba(0,0,0,0.05);
+        }
+        html:not(.dark) .hover\:bg-white\/5:hover {
+            background: rgba(0,0,0,0.05) !important;
+        }
+        html:not(.dark) .bg-white\/5 {
+            background: rgba(0,0,0,0.04) !important;
+        }
+        html:not(.dark) .border-white\/5 {
+            border-color: rgba(0,0,0,0.06) !important;
+        }
+        html:not(.dark) .border-white\/10 {
+            border-color: rgba(0,0,0,0.08) !important;
+        }
+        html:not(.dark) .glow-input:focus {
+            box-shadow: 0 0 0 2px rgba(0, 201, 201, 0.2), 0 0 20px rgba(0, 201, 201, 0.05);
+        }
+
+        /* Light mode stat label */
+        html:not(.dark) .stat-label {
+            color: #94a3b8;
+        }
+
+        /* ── Performance Mode (Ludicrous Mode) ── */
+        body.perf-mode .scanner-thumb img { display: none !important; }
+        body.perf-mode .speed-graph { display: none !important; }
+        body.perf-mode .glass, body.perf-mode .glass-card { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+        body.perf-mode .progress-bar { animation: none !important; }
+        body.perf-mode .chunk-viz { display: none !important; }
+        body.perf-mode .fade-in { animation: none !important; }
+        body.perf-mode .status-dot.active { animation: none !important; }
+        body.perf-mode .mini-chart { display: none !important; }
+        body.perf-mode .logo-mark::after { animation: none !important; }
+        body.perf-mode .scanner-card .preview-tooltip { display: none !important; }
+
+        /* ── Settings Tabs ── */
+        .settings-tab {
+            padding: 8px 16px;
+            font-size: 12px;
+            font-weight: 500;
+            color: #9ca3af;
+            border-bottom: 2px solid transparent;
+            transition: all 0.2s;
+            cursor: pointer;
+            background: none;
+            border-top: none;
+            border-left: none;
+            border-right: none;
+        }
+        .settings-tab:hover { color: #e5e7eb; }
+        .settings-tab.active { color: #0ee5e2; border-bottom-color: #0ee5e2; }
+        html:not(.dark) .settings-tab { color: #64748b; }
+        html:not(.dark) .settings-tab:hover { color: #1e293b; }
+        html:not(.dark) .settings-tab.active { color: #009fa5; border-bottom-color: #009fa5; }
+    </style>
+</head>
+<body class="text-white min-h-screen flex flex-col bg-grid">
+
+    <!-- Drag & Drop Overlay -->
+    <div id="dropOverlay" class="drop-overlay">
+        <div class="drop-zone-inner">
+            <div class="drop-icon">
+                <svg class="w-8 h-8 text-omni-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
+                </svg>
+            </div>
+            <p class="text-lg font-semibold text-omni-400">Drop URL or file here</p>
+            <p class="text-sm text-gray-500">Release to start downloading</p>
+        </div>
+    </div>
+
+    <!-- Context Menu -->
+    <div id="contextMenu" class="hidden fixed z-[100] glass rounded-xl py-1.5 shadow-2xl border border-white/10 min-w-[180px]" style="backdrop-filter: blur(20px);">
+        <button id="ctxCopyUrl" class="ctx-item" onclick="ctxCopyUrl()">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3"/></svg>
+            Copy URL
+        </button>
+        <button id="ctxCopyHash" class="ctx-item" onclick="ctxCopyHash()">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 20l4-16m2 16l4-16M6 9h14M4 15h14"/></svg>
+            Copy Hash
+        </button>
+        <div class="ctx-divider"></div>
+        <button id="ctxOpenFile" class="ctx-item" onclick="ctxOpenFile()">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+            Open File
+        </button>
+        <button id="ctxOpenFolder" class="ctx-item" onclick="ctxOpenFolder()">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+            Open Folder
+        </button>
+        <div class="ctx-divider"></div>
+        <button id="ctxPause" class="ctx-item" onclick="ctxPause()">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 9v6m4-6v6m7-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            Pause
+        </button>
+        <button id="ctxRetry" class="ctx-item" onclick="ctxRetry()">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+            Retry
+        </button>
+        <div class="ctx-divider"></div>
+        <button id="ctxCancel" class="ctx-item ctx-danger" onclick="ctxCancel()">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+            Cancel &amp; Delete
+        </button>
+    </div>
+
+    <!-- Header -->
+    <header class="glass sticky top-0 z-50 px-6 py-3">
+        <div class="max-w-6xl mx-auto flex items-center justify-between">
+            <div class="flex items-center gap-3">
+                <div class="logo-mark w-9 h-9 rounded-xl bg-gradient-to-br from-omni-500 to-omni-400 flex items-center justify-center font-black text-surface-900 text-sm tracking-tight">O</div>
+                <div>
+                    <h1 class="text-base font-extrabold tracking-tight">OMNI</h1>
+                    <p class="text-[10px] text-gray-500 -mt-0.5 tracking-[0.15em] uppercase font-medium">Universal Download Engine</p>
+                </div>
+            </div>
+
+            <!-- Enhanced Stats Bar -->
+            <div id="globalStats" class="flex items-center gap-5 text-xs text-gray-400">
+                <div class="flex flex-col items-center gap-0" title="Current speed">
+                    <div class="flex items-center gap-1.5">
+                        <svg class="w-3.5 h-3.5 text-omni-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 17h8m0 0V9m0 8l-8-8-4 4-6-6"/></svg>
+                        <span id="globalSpeed" class="stat-value font-medium">0 B/s</span>
+                    </div>
+                    <span class="stat-label">Speed</span>
+                </div>
+                <div class="flex flex-col items-center gap-0" title="Peak speed this session">
+                    <div class="flex items-center gap-1.5">
+                        <svg class="w-3.5 h-3.5 text-yellow-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                        <span id="peakSpeed" class="stat-value font-medium">0 B/s</span>
+                    </div>
+                    <span class="stat-label">Peak</span>
+                </div>
+                <div class="flex flex-col items-center gap-0" title="Total downloaded this session">
+                    <div class="flex items-center gap-1.5">
+                        <svg class="w-3.5 h-3.5 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                        <span id="sessionBytes" class="stat-value font-medium">0 B</span>
+                    </div>
+                    <span class="stat-label">Downloaded</span>
+                </div>
+                <div class="flex flex-col items-center gap-0" title="Files completed">
+                    <div class="flex items-center gap-1.5">
+                        <svg class="w-3.5 h-3.5 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+                        <span id="completedCount" class="stat-value font-medium">0</span>
+                    </div>
+                    <span class="stat-label">Complete</span>
+                </div>
+                <div class="flex items-center gap-1.5" title="Active downloads">
+                    <svg class="w-3.5 h-3.5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                    <span id="activeCount" class="stat-value">0</span> <span class="text-gray-500">active</span>
+                </div>
+                <div class="flex items-center gap-1.5" title="Session duration">
+                    <svg class="w-3.5 h-3.5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                    <span id="sessionTimer" class="stat-value font-medium text-gray-500">00:00</span>
+                </div>
+                <button onclick="runSpeedTest()" id="speedTestBtn" class="text-[10px] text-gray-500 hover:text-omni-400 transition-colors px-2 py-1 rounded-lg hover:bg-white/5" title="Test download speed">
+                    Test Speed
+                </button>
+                <div class="mini-chart" title="Bandwidth">
+                    <canvas id="globalBandwidthChart" width="80" height="24"></canvas>
+                </div>
+            </div>
+
+            <div class="flex items-center gap-1">
+                <button id="schedulerBtn" onclick="openScheduler()" class="icon-btn" title="Download Scheduler">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                    <span id="schedulerBadge" class="badge">0</span>
+                </button>
+                <button id="queueToggle" onclick="toggleQueuePanel()" class="icon-btn" title="Queue">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16"/></svg>
+                    <span id="queueBadge" class="badge">0</span>
+                </button>
+                <button id="clipboardToggle" onclick="toggleClipboardMonitor()" class="icon-btn" title="Clipboard Monitor">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+                </button>
+                <button id="themeToggle" onclick="toggleTheme()" class="icon-btn" title="Toggle Theme">
+                    <svg id="themeIcon" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"/>
+                    </svg>
+                </button>
+                <button id="perfToggle" onclick="togglePerfMode()" class="icon-btn text-gray-400" title="Ludicrous Mode">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+                    </svg>
+                </button>
+                <button onclick="openSettings()" class="icon-btn" title="Settings">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="flex-1 max-w-6xl w-full mx-auto px-6 py-6">
+
+        <!-- URL Input -->
+        <div class="glass rounded-2xl p-5 mb-6">
+            <div class="flex gap-3">
+                <div class="flex-1 relative">
+                    <input type="text" id="urlInput"
+                        placeholder="Paste any URL — files, YouTube, social media, torrents..."
+                        class="w-full bg-surface-900/80 border border-white/5 rounded-xl px-4 py-3.5 text-sm
+                               focus:outline-none glow-input transition-all placeholder-gray-600"
+                        onkeydown="if(event.key==='Enter')startDownload()"
+                        oninput="updateUrlHelper()">
+                    <div id="urlAnalysis" class="hidden absolute left-0 right-0 top-full mt-2 glass rounded-xl p-3 z-10 text-xs">
+                    </div>
+                </div>
+                <button onclick="scanWebsite()" class="py-3.5 px-4 rounded-xl flex items-center gap-2 text-sm whitespace-nowrap font-semibold
+                               border border-omni-500/30 text-omni-400 hover:bg-omni-500/10 transition-all">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                    SCAN
+                </button>
+                <button onclick="crawlWebsite()" class="py-3.5 px-4 rounded-xl flex items-center gap-2 text-sm whitespace-nowrap font-semibold
+                               border border-purple-500/30 text-purple-400 hover:bg-purple-500/10 transition-all">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                    CRAWL
+                </button>
+                <button onclick="openAnalyzer()" class="py-3.5 px-4 rounded-xl flex items-center gap-2 text-sm whitespace-nowrap font-semibold
+                               border border-amber-500/30 text-amber-400 hover:bg-amber-500/10 transition-all">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/></svg>
+                    ANALYZE
+                </button>
+                <button onclick="startDownload()" class="has-tooltip btn-primary text-surface-900 font-bold py-3.5 px-7 rounded-xl flex items-center gap-2 text-sm whitespace-nowrap">
+                    <span class="tooltip-text">Download the URL directly</span>
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                    DOWNLOAD
+                </button>
+            </div>
+            <div class="flex items-center gap-3 mt-1 px-1">
+                <p id="urlHelper" class="url-helper text-[10px] text-gray-600 flex-1">Tip: Paste a YouTube playlist, Instagram reel, or any file URL</p>
+                <button onclick="openCurlModal()" class="text-[10px] text-green-400/60 hover:text-green-400 transition-colors">Import cURL</button>
+                <button onclick="openInspector()" class="text-[10px] text-blue-400/60 hover:text-blue-400 transition-colors">Inspect URL</button>
+            </div>
+            <!-- Advanced Options (Custom Headers) -->
+            <div class="mt-2">
+                <button onclick="toggleAdvancedOptions()" id="advancedToggle" class="text-[10px] text-gray-500 hover:text-gray-300 transition-colors flex items-center gap-1">
+                    <svg id="advancedArrow" class="w-3 h-3 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+                    Advanced Options
+                </button>
+                <div id="advancedOptions" class="hidden mt-2 glass-card rounded-lg p-3 space-y-2">
+                    <div id="customHeaderRows">
+                        <div class="flex gap-2 items-center">
+                            <input type="text" placeholder="Header name" class="flex-1 bg-surface-900/80 border border-white/5 rounded-lg px-2 py-1.5 text-xs focus:outline-none glow-input font-mono" data-header-key>
+                            <input type="text" placeholder="Value" class="flex-1 bg-surface-900/80 border border-white/5 rounded-lg px-2 py-1.5 text-xs focus:outline-none glow-input font-mono" data-header-value>
+                            <button onclick="removeHeaderRow(this)" class="p-1 text-gray-500 hover:text-red-400"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg></button>
+                        </div>
+                    </div>
+                    <button onclick="addHeaderRow()" class="text-[10px] text-omni-400 hover:text-omni-300 transition-colors">+ Add header</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Tabs + Filter -->
+        <div class="flex items-center justify-between mb-4 border-b border-white/5 px-1">
+            <div class="flex items-center gap-6">
+                <button class="tab-btn active py-2 text-sm font-medium relative" data-tab="downloads" onclick="switchTab('downloads')">
+                    Downloads
+                    <span id="downloadsTabBadge" class="tab-badge">0</span>
+                </button>
+                <button class="tab-btn py-2 text-sm font-medium text-gray-500 hover:text-gray-300 relative" data-tab="history" onclick="switchTab('history')">
+                    History
+                    <span id="historyTabBadge" class="tab-badge">0</span>
+                </button>
+            </div>
+            <div class="flex items-center gap-3 pb-1">
+                <!-- Search -->
+                <div class="relative">
+                    <svg class="w-3.5 h-3.5 text-gray-600 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                    <input type="text" id="downloadSearch" placeholder="Search downloads..."
+                        class="bg-surface-900/60 border border-white/5 rounded-lg pl-8 pr-3 py-1.5 text-xs w-44 focus:outline-none glow-input placeholder-gray-600"
+                        oninput="filterDownloads()">
+                </div>
+                <!-- Filter pills -->
+                <div class="filter-bar">
+                    <button class="filter-pill active" data-filter="all" onclick="setDownloadFilter('all')">All</button>
+                    <button class="filter-pill" data-filter="active" onclick="setDownloadFilter('active')">Active</button>
+                    <button class="filter-pill" data-filter="completed" onclick="setDownloadFilter('completed')">Done</button>
+                    <button class="filter-pill" data-filter="failed" onclick="setDownloadFilter('failed')">Failed</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Downloads List -->
+        <div id="tab-downloads" class="space-y-3">
+            <div id="downloadsContainer" class="space-y-3">
+                <!-- Download cards inserted here -->
+            </div>
+            <div id="emptyState" class="text-center py-12">
+                <div class="w-16 h-16 mx-auto mb-4 rounded-2xl bg-surface-800 flex items-center justify-center">
+                    <svg class="w-8 h-8 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                </div>
+                <p class="text-gray-400 text-sm font-medium mb-1">Ready to download</p>
+                <p class="text-gray-600 text-xs mb-6">Supports direct links, YouTube, and 1000+ sites</p>
+
+                <div class="grid grid-cols-4 gap-3 max-w-xl mx-auto mb-6">
+                    <div class="empty-action-card" onclick="document.getElementById('urlInput').focus()">
+                        <div class="empty-action-icon bg-omni-500/10">
+                            <svg class="w-5 h-5 text-omni-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+                        </div>
+                        <p class="text-xs font-semibold text-gray-300 mb-1">Paste a URL</p>
+                        <p class="text-[10px] text-gray-600 leading-tight">Paste any link to start downloading instantly</p>
+                    </div>
+                    <div class="empty-action-card" onclick="document.getElementById('urlInput').focus(); setTimeout(scanWebsite, 100)">
+                        <div class="empty-action-icon bg-omni-500/10">
+                            <svg class="w-5 h-5 text-omni-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                        </div>
+                        <p class="text-xs font-semibold text-gray-300 mb-1">Scan a Website</p>
+                        <p class="text-[10px] text-gray-600 leading-tight">Find all images, videos, and files on a page</p>
+                    </div>
+                    <div class="empty-action-card" onclick="document.getElementById('urlInput').focus(); setTimeout(crawlWebsite, 100)">
+                        <div class="empty-action-icon bg-purple-500/10">
+                            <svg class="w-5 h-5 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                        </div>
+                        <p class="text-xs font-semibold text-gray-300 mb-1">Crawl a Site</p>
+                        <p class="text-[10px] text-gray-600 leading-tight">Discover every page and scan for downloads</p>
+                    </div>
+                    <div class="empty-action-card" onclick="openAnalyzer()">
+                        <div class="empty-action-icon bg-amber-500/10">
+                            <svg class="w-5 h-5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/></svg>
+                        </div>
+                        <p class="text-xs font-semibold text-gray-300 mb-1">Analyze HTML</p>
+                        <p class="text-[10px] text-gray-600 leading-tight">Inspect raw source code for hidden media</p>
+                    </div>
+                </div>
+
+                <div class="flex items-center justify-center gap-4">
+                    <span class="footer-kbd"><kbd>Ctrl</kbd>+<kbd>V</kbd> to paste & download</span>
+                    <span class="footer-kbd"><kbd>Ctrl</kbd>+<kbd>S</kbd> to scan</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- History Tab -->
+        <div id="tab-history" class="hidden space-y-3">
+            <div class="flex justify-end mb-1">
+                <button onclick="openStats()" class="text-xs text-omni-400 hover:text-omni-300 transition-colors">View Statistics</button>
+            </div>
+            <div id="historyContainer" class="space-y-2">
+            </div>
+            <div id="historyEmpty" class="text-center py-16">
+                <p class="text-gray-500 text-sm">No download history yet</p>
+            </div>
+        </div>
+    </main>
+
+    <!-- Footer -->
+    <footer class="app-footer px-6 py-3 mt-auto">
+        <div class="max-w-6xl mx-auto flex items-center justify-between">
+            <div class="flex items-center gap-2">
+                <span onclick="openAbout()" class="text-[10px] text-gray-600 font-medium cursor-pointer hover:text-omni-400 transition-colors">OMNI v3.0</span>
+                <span class="text-gray-700">|</span>
+                <span id="footerSessionTime" class="text-[10px] text-gray-600 stat-value">Session: 00:00</span>
+            </div>
+            <div class="flex items-center gap-4">
+                <span class="footer-kbd"><kbd>Ctrl</kbd>+<kbd>V</kbd> Paste & Download</span>
+                <span class="footer-kbd"><kbd>Ctrl</kbd>+<kbd>S</kbd> Scanner</span>
+                <span class="footer-kbd"><kbd>Ctrl</kbd>+<kbd>D</kbd> Queue</span>
+                <span class="footer-kbd"><kbd>Del</kbd> Cancel</span>
+                <span class="footer-kbd"><kbd>Esc</kbd> Close</span>
+            </div>
+            <span class="text-[10px] text-gray-700">Universal Download Engine</span>
+        </div>
+    </footer>
+
+    <!-- Download Queue Panel (right sidebar) -->
+    <div id="queuePanel" class="queue-panel">
+        <div class="px-5 py-4 border-b border-white/5 flex items-center justify-between">
+            <h3 class="text-sm font-bold">Download Queue</h3>
+            <button onclick="toggleQueuePanel()" class="p-1.5 rounded-lg hover:bg-white/5 transition-colors">
+                <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+        </div>
+        <div class="px-5 py-4 space-y-3">
+            <div class="grid grid-cols-3 gap-2">
+                <div class="queue-stat-card">
+                    <div class="queue-stat-value text-gray-500" id="queueQueued">0</div>
+                    <div class="text-[10px] text-gray-600 mt-0.5">Queued</div>
+                </div>
+                <div class="queue-stat-card">
+                    <div class="queue-stat-value text-omni-400" id="queueActive">0</div>
+                    <div class="text-[10px] text-gray-600 mt-0.5">Active</div>
+                </div>
+                <div class="queue-stat-card">
+                    <div class="queue-stat-value text-green-400" id="queueCompleted">0</div>
+                    <div class="text-[10px] text-gray-600 mt-0.5">Done</div>
+                </div>
+            </div>
+            <div>
+                <div class="text-[10px] text-gray-500 uppercase tracking-wider font-medium mb-2">Bandwidth</div>
+                <div class="bg-surface-900/40 rounded-lg border border-white/5 p-2">
+                    <canvas id="queueBandwidthChart" width="260" height="60"></canvas>
+                </div>
+            </div>
+        </div>
+        <div class="flex-1 overflow-y-auto px-5 py-2 space-y-1.5" id="queueList">
+            <p class="text-center text-gray-600 text-xs py-6">No items in queue</p>
+        </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="settingsModal" class="hidden fixed inset-0 z-50 modal-overlay flex items-center justify-center">
+        <div class="glass rounded-2xl p-6 w-full max-w-3xl mx-4 max-h-[85vh] overflow-y-auto scale-in">
+            <div class="flex items-center justify-between mb-4">
+                <h2 class="text-lg font-bold">Settings</h2>
+                <button onclick="closeSettings()" class="p-1.5 rounded-lg hover:bg-white/5">
+                    <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+
+            <!-- Settings tabs -->
+            <div class="flex gap-1 mb-5 border-b border-white/5 -mx-6 px-6">
+                <button class="settings-tab active" data-settings-tab="general" onclick="switchSettingsTab('general')">General</button>
+                <button class="settings-tab" data-settings-tab="video" onclick="switchSettingsTab('video')">Video</button>
+                <button class="settings-tab" data-settings-tab="compression" onclick="switchSettingsTab('compression')">Compression</button>
+                <button class="settings-tab" data-settings-tab="developer" onclick="switchSettingsTab('developer')">Developer</button>
+            </div>
+
+            <!-- Tab: General -->
+            <div id="settingsTab-general" class="settings-panel">
+                <div class="space-y-5">
+                    <div>
+                        <label class="block text-xs font-medium text-gray-400 mb-1.5">Download Directory</label>
+                        <input type="text" id="settDownloadDir" class="w-full bg-surface-900 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input">
+                    </div>
+                    <div class="grid grid-cols-3 gap-4">
+                        <div>
+                            <label class="block text-xs font-medium text-gray-400 mb-1.5">Max Connections</label>
+                            <input type="number" id="settMaxConns" min="1" max="64" class="w-full bg-surface-900 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-gray-400 mb-1.5">Concurrent Downloads</label>
+                            <input type="number" id="settConcurrent" min="1" max="20" class="w-full bg-surface-900 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-gray-400 mb-1.5">Bandwidth Limit (KB/s)</label>
+                            <input type="number" id="settBandwidth" min="0" placeholder="0 = unlimited" class="w-full bg-surface-900 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input">
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-x-8 gap-y-3">
+                        <div class="flex items-center justify-between">
+                            <div>
+                                <label class="text-sm font-medium">Auto-Categorize</label>
+                                <p class="text-[10px] text-gray-500">Sort by file type</p>
+                            </div>
+                            <label class="relative inline-flex items-center cursor-pointer">
+                                <input type="checkbox" id="settCategorize" class="sr-only peer">
+                                <div class="w-9 h-5 bg-surface-900 rounded-full peer peer-checked:bg-omni-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                            </label>
+                        </div>
+                        <div class="flex items-center justify-between">
+                            <div>
+                                <label class="text-sm font-medium">Sound Notifications</label>
+                                <p class="text-[10px] text-gray-500">Chime on complete</p>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <select id="settSoundType" class="bg-surface-900/80 border border-white/5 rounded-lg px-2 py-1 text-xs focus:outline-none glow-input">
+                                    <option value="chime">Chime</option>
+                                    <option value="bell">Bell</option>
+                                    <option value="success">Success</option>
+                                    <option value="none">None</option>
+                                </select>
+                                <button onclick="previewSound()" class="text-[10px] text-omni-400 hover:text-omni-300 px-2 py-1">Preview</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Tab: Video -->
+            <div id="settingsTab-video" class="settings-panel hidden">
+                <div class="space-y-5">
+                    <div>
+                        <label class="block text-xs font-medium text-gray-400 mb-2">Browser Cookies (for Instagram, Twitter, etc.)</label>
+                        <div class="flex gap-2 mb-2">
+                            <select id="settCookieBrowser" class="flex-1 bg-surface-900 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input">
+                                <option value="auto">Auto-detect best browser</option>
+                                <option value="chrome">Chrome</option>
+                                <option value="edge">Edge</option>
+                                <option value="brave">Brave</option>
+                                <option value="firefox">Firefox</option>
+                            </select>
+                            <button onclick="extractBrowserCookies()" id="extractCookiesBtn"
+                                class="px-4 py-2 rounded-lg text-sm font-semibold border border-omni-500/30 text-omni-400 hover:bg-omni-500/10 transition-all whitespace-nowrap">
+                                Extract Cookies
+                            </button>
+                        </div>
+                        <div id="cookieStatus" class="hidden text-[11px] mb-2 px-2 py-1.5 rounded-lg"></div>
+                        <div class="glass-card rounded-lg p-3 mb-2">
+                            <p class="text-xs font-medium text-gray-300 mb-1.5">Quick Setup (recommended)</p>
+                            <ol class="text-[11px] text-gray-500 space-y-1 list-decimal list-inside mb-2">
+                                <li>Install the cookie export extension in Chrome</li>
+                                <li>Go to the site you need (Instagram, YouTube, etc.)</li>
+                                <li>Click the extension icon &rarr; Export &rarr; Save the file</li>
+                                <li>Enter the file path below</li>
+                            </ol>
+                            <button onclick="window.open('https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc','_blank')"
+                                class="w-full py-1.5 rounded-lg text-xs font-semibold border border-purple-500/30 text-purple-400 hover:bg-purple-500/10 transition-all">
+                                Get Cookie Extension (Chrome Web Store)
+                            </button>
+                        </div>
+                        <input type="text" id="settCookieFile" placeholder="Path to cookies.txt file"
+                            class="w-full bg-surface-900 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input">
+                        <p class="text-[10px] text-gray-600 mt-1">Required for Instagram, Twitter, Facebook and other login-protected sites</p>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-400 mb-1.5">Subtitle Language</label>
+                        <select id="settSubtitleLang" class="w-full bg-surface-900 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input">
+                            <option value="none">None (no subtitles)</option>
+                            <option value="en">English</option>
+                            <option value="es">Spanish</option>
+                            <option value="fr">French</option>
+                            <option value="de">German</option>
+                            <option value="pt">Portuguese</option>
+                            <option value="ja">Japanese</option>
+                            <option value="ko">Korean</option>
+                            <option value="zh">Chinese</option>
+                            <option value="ar">Arabic</option>
+                            <option value="hi">Hindi</option>
+                            <option value="auto">Auto-detect</option>
+                        </select>
+                        <p class="text-[10px] text-gray-600 mt-1">Download subtitles automatically when available</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Tab: Compression -->
+            <div id="settingsTab-compression" class="settings-panel hidden">
+                <div class="space-y-5">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <label class="text-sm font-medium">Auto-Compress</label>
+                            <p class="text-xs text-gray-500">Compress files after download</p>
+                        </div>
+                        <label class="relative inline-flex items-center cursor-pointer">
+                            <input type="checkbox" id="settAutoCompress" class="sr-only peer">
+                            <div class="w-9 h-5 bg-surface-900 rounded-full peer peer-checked:bg-omni-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                        </label>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-400 mb-1.5">Compression Quality</label>
+                        <select id="settCompressQuality" class="w-full bg-surface-900 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input">
+                            <option value="fast">Fast (lower compression)</option>
+                            <option value="balanced" selected>Balanced</option>
+                            <option value="max">Maximum (slower)</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Tab: Developer -->
+            <div id="settingsTab-developer" class="settings-panel hidden">
+                <div class="space-y-5">
+                    <div>
+                        <label class="block text-xs font-medium text-gray-400 mb-1.5">Webhook URL</label>
+                        <input type="text" id="settWebhookUrl" placeholder="https://example.com/webhook"
+                            class="w-full bg-surface-900 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input">
+                        <p class="text-[10px] text-gray-600 mt-1">POST notification sent when a download completes</p>
+                    </div>
+                    <div class="grid grid-cols-2 gap-x-8 gap-y-3">
+                        <div class="flex items-center justify-between">
+                            <div>
+                                <label class="text-sm font-medium">Auto-Retry Failed</label>
+                                <p class="text-[10px] text-gray-500">Retry on failure</p>
+                            </div>
+                            <label class="relative inline-flex items-center cursor-pointer">
+                                <input type="checkbox" id="settAutoRetry" class="sr-only peer">
+                                <div class="w-9 h-5 bg-surface-900 rounded-full peer peer-checked:bg-omni-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                            </label>
+                        </div>
+                        <div class="flex items-center justify-between">
+                            <div>
+                                <label class="text-sm font-medium">Verify Checksums</label>
+                                <p class="text-[10px] text-gray-500">Validate integrity</p>
+                            </div>
+                            <label class="relative inline-flex items-center cursor-pointer">
+                                <input type="checkbox" id="settChecksum" class="sr-only peer">
+                                <div class="w-9 h-5 bg-surface-900 rounded-full peer peer-checked:bg-omni-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="glass-card rounded-lg p-3">
+                        <p class="text-xs font-medium text-gray-400">Post-Download Hooks</p>
+                        <p class="text-[10px] text-gray-600 mt-1">Custom script execution after downloads &mdash; coming soon</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="flex justify-end gap-3 mt-6 pt-4 border-t border-white/5">
+                <button onclick="closeSettings()" class="px-4 py-2 text-sm text-gray-400 hover:text-white rounded-lg hover:bg-white/5">Cancel</button>
+                <button onclick="saveSettings()" class="btn-primary px-5 py-2 text-sm font-semibold text-surface-900 rounded-lg">Save</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Quality Picker Modal -->
+    <div id="formatModal" class="hidden fixed inset-0 z-50 modal-overlay flex items-center justify-center">
+        <div class="glass rounded-2xl p-6 w-full max-w-xl mx-4 max-h-[85vh] flex flex-col scale-in">
+            <div class="flex items-center justify-between mb-4">
+                <h2 class="text-lg font-bold">Select Quality</h2>
+                <button onclick="closeFormatPicker()" class="p-1.5 rounded-lg hover:bg-white/5">
+                    <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <div class="flex items-center gap-4 mb-4 pb-4 border-b border-white/5">
+                <img id="fmtThumbnail" src="" class="w-28 h-16 rounded-lg object-cover bg-surface-900 hidden">
+                <div class="min-w-0 flex-1">
+                    <p id="fmtTitle" class="text-sm font-semibold truncate"></p>
+                    <p id="fmtDuration" class="text-xs text-gray-500 mt-0.5"></p>
+                </div>
+            </div>
+            <div id="formatList" class="flex-1 overflow-y-auto space-y-1.5 pr-1">
+                <!-- Format options inserted here -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Playlist Modal -->
+    <div id="playlistModal" class="hidden fixed inset-0 z-50 modal-overlay flex flex-col">
+        <!-- Header -->
+        <div class="glass border-b border-white/5 px-6 py-4 flex items-center justify-between flex-shrink-0">
+            <div class="flex items-center gap-3 min-w-0">
+                <div class="w-8 h-8 rounded-lg bg-red-500/20 flex items-center justify-center flex-shrink-0">
+                    <svg class="w-4 h-4 text-red-400" fill="currentColor" viewBox="0 0 24 24"><path d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"/></svg>
+                </div>
+                <div class="min-w-0">
+                    <h2 class="text-base font-bold">Playlist</h2>
+                    <p id="playlistTitle" class="text-xs text-gray-500 truncate max-w-md"></p>
+                </div>
+            </div>
+            <div class="flex items-center gap-3">
+                <!-- Quality selector for playlist -->
+                <select id="playlistQuality" class="bg-surface-900/80 border border-white/5 rounded-lg px-3 py-1.5 text-xs focus:outline-none glow-input">
+                    <option value="best">Best Quality</option>
+                    <option value="1080">1080p</option>
+                    <option value="720" selected>720p</option>
+                    <option value="480">480p</option>
+                    <option value="audio">Audio Only</option>
+                </select>
+                <button onclick="closePlaylistModal()" class="p-2 rounded-lg hover:bg-white/5 transition-colors">
+                    <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+        </div>
+
+        <!-- Controls -->
+        <div class="glass border-b border-white/5 px-6 py-2.5 flex items-center justify-between flex-shrink-0">
+            <div class="flex items-center gap-3">
+                <label class="flex items-center gap-2 cursor-pointer text-sm">
+                    <input type="checkbox" id="playlistSelectAll" onchange="playlistSelectAll(this.checked)" checked class="w-4 h-4 rounded border-white/10 bg-surface-900 text-omni-500 focus:ring-omni-500 focus:ring-offset-0 cursor-pointer">
+                    <span class="text-gray-400 text-xs font-medium">Select All</span>
+                </label>
+                <span id="playlistSelectionInfo" class="text-xs text-gray-500">0 videos selected</span>
+                <label class="flex items-center gap-2 cursor-pointer text-sm ml-4">
+                    <input type="checkbox" id="playlistMuted" class="w-4 h-4 rounded border-white/10 bg-surface-900 text-omni-500 focus:ring-omni-500 focus:ring-offset-0 cursor-pointer">
+                    <span class="text-gray-400 text-xs font-medium">Also download muted versions</span>
+                </label>
+            </div>
+            <button id="playlistDownloadBtn" onclick="downloadPlaylistSelected()"
+                class="btn-primary text-surface-900 font-bold py-2 px-5 rounded-lg flex items-center gap-2 text-xs whitespace-nowrap">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                Download Selected
+            </button>
+        </div>
+
+        <!-- Video List -->
+        <div class="flex-1 overflow-y-auto px-6 py-4">
+            <div id="playlistLoading" class="hidden text-center py-16">
+                <div class="inline-flex items-center gap-3 glass-card rounded-xl px-6 py-4">
+                    <div class="w-5 h-5 border-2 border-red-400/30 border-t-red-400 rounded-full animate-spin"></div>
+                    <div>
+                        <p class="text-sm font-medium text-gray-300">Loading playlist...</p>
+                        <p id="playlistLoadStatus" class="text-xs text-gray-500 mt-0.5">Fetching video list...</p>
+                    </div>
+                </div>
+            </div>
+            <div id="playlistList" class="space-y-1.5"></div>
+        </div>
+    </div>
+
+    <!-- Website Scanner Modal -->
+    <div id="scannerModal" class="hidden fixed inset-0 z-50 modal-overlay flex flex-col">
+        <!-- Header -->
+        <div class="glass border-b border-white/5 px-6 py-4 flex items-center justify-between flex-shrink-0">
+            <div class="flex items-center gap-3 min-w-0">
+                <div class="w-8 h-8 rounded-lg bg-omni-500/20 flex items-center justify-center flex-shrink-0">
+                    <svg class="w-4 h-4 text-omni-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                </div>
+                <div class="min-w-0">
+                    <h2 class="text-base font-bold">Website Scanner</h2>
+                    <p id="scannerUrl" class="text-xs text-gray-500 truncate max-w-md"></p>
+                </div>
+            </div>
+            <button onclick="closeScannerModal()" class="p-2 rounded-lg hover:bg-white/5 transition-colors">
+                <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+        </div>
+
+        <!-- Filter Bar -->
+        <div class="glass border-b border-white/5 px-6 py-3 flex-shrink-0">
+            <div class="flex items-center gap-3 flex-wrap">
+                <div id="scannerCategories" class="flex items-center gap-1.5 flex-wrap">
+                    <button class="scanner-cat-btn active" data-category="all" onclick="filterByCategory('all')">All <span class="scanner-cat-count" data-count="all">0</span></button>
+                    <button class="scanner-cat-btn" data-category="images" onclick="filterByCategory('images')">Images <span class="scanner-cat-count" data-count="images">0</span></button>
+                    <button class="scanner-cat-btn" data-category="videos" onclick="filterByCategory('videos')">Videos <span class="scanner-cat-count" data-count="videos">0</span></button>
+                    <button class="scanner-cat-btn" data-category="audio" onclick="filterByCategory('audio')">Audio <span class="scanner-cat-count" data-count="audio">0</span></button>
+                    <button class="scanner-cat-btn" data-category="documents" onclick="filterByCategory('documents')">Documents <span class="scanner-cat-count" data-count="documents">0</span></button>
+                    <button class="scanner-cat-btn" data-category="archives" onclick="filterByCategory('archives')">Archives <span class="scanner-cat-count" data-count="archives">0</span></button>
+                    <button class="scanner-cat-btn" data-category="other" onclick="filterByCategory('other')">Other <span class="scanner-cat-count" data-count="other">0</span></button>
+                </div>
+                <div class="flex items-center gap-2 ml-auto">
+                    <div class="relative">
+                        <svg class="w-3.5 h-3.5 text-gray-500 absolute left-2.5 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                        <input type="text" id="scannerSearch" placeholder="Filter by filename..."
+                            class="bg-surface-900/80 border border-white/5 rounded-lg pl-8 pr-3 py-1.5 text-xs w-48 focus:outline-none glow-input"
+                            oninput="onScannerSearchInput()">
+                    </div>
+                    <select id="scannerSort" onchange="onScannerSortChange()" class="bg-surface-900/80 border border-white/5 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none glow-input appearance-none cursor-pointer">
+                        <option value="name">Name</option>
+                        <option value="size">Size</option>
+                        <option value="type">Type</option>
+                        <option value="source">Source Page</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        <!-- Select Controls -->
+        <div class="glass border-b border-white/5 px-6 py-2.5 flex items-center justify-between flex-shrink-0">
+            <div class="flex items-center gap-3">
+                <label class="flex items-center gap-2 cursor-pointer text-sm">
+                    <input type="checkbox" id="scannerSelectAll" onchange="selectAll(this.checked)" class="w-4 h-4 rounded border-white/10 bg-surface-900 text-omni-500 focus:ring-omni-500 focus:ring-offset-0 cursor-pointer">
+                    <span class="text-gray-400 text-xs font-medium">Select All</span>
+                </label>
+                <span id="scannerSelectionInfo" class="text-xs text-gray-500">Selected: 0 items (0 B)</span>
+            </div>
+            <button id="scannerDownloadBtn" onclick="downloadSelected()" disabled
+                class="btn-primary text-surface-900 font-bold py-2 px-5 rounded-lg flex items-center gap-2 text-xs whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                Download Selected
+            </button>
+        </div>
+
+        <!-- Resource Grid -->
+        <div class="flex-1 overflow-y-auto px-6 py-4">
+            <!-- Loading State -->
+            <div id="scannerLoading" class="hidden">
+                <div class="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
+                    <div class="scanner-skeleton glass-card rounded-xl overflow-hidden"><div class="h-[150px] bg-surface-800 animate-pulse"></div><div class="p-3 space-y-2"><div class="h-3 bg-surface-800 rounded animate-pulse w-3/4"></div><div class="h-2.5 bg-surface-800 rounded animate-pulse w-1/2"></div></div></div>
+                    <div class="scanner-skeleton glass-card rounded-xl overflow-hidden"><div class="h-[150px] bg-surface-800 animate-pulse"></div><div class="p-3 space-y-2"><div class="h-3 bg-surface-800 rounded animate-pulse w-3/4"></div><div class="h-2.5 bg-surface-800 rounded animate-pulse w-1/2"></div></div></div>
+                    <div class="scanner-skeleton glass-card rounded-xl overflow-hidden"><div class="h-[150px] bg-surface-800 animate-pulse"></div><div class="p-3 space-y-2"><div class="h-3 bg-surface-800 rounded animate-pulse w-3/4"></div><div class="h-2.5 bg-surface-800 rounded animate-pulse w-1/2"></div></div></div>
+                    <div class="scanner-skeleton glass-card rounded-xl overflow-hidden"><div class="h-[150px] bg-surface-800 animate-pulse"></div><div class="p-3 space-y-2"><div class="h-3 bg-surface-800 rounded animate-pulse w-3/4"></div><div class="h-2.5 bg-surface-800 rounded animate-pulse w-1/2"></div></div></div>
+                    <div class="scanner-skeleton glass-card rounded-xl overflow-hidden"><div class="h-[150px] bg-surface-800 animate-pulse"></div><div class="p-3 space-y-2"><div class="h-3 bg-surface-800 rounded animate-pulse w-3/4"></div><div class="h-2.5 bg-surface-800 rounded animate-pulse w-1/2"></div></div></div>
+                    <div class="scanner-skeleton glass-card rounded-xl overflow-hidden"><div class="h-[150px] bg-surface-800 animate-pulse"></div><div class="p-3 space-y-2"><div class="h-3 bg-surface-800 rounded animate-pulse w-3/4"></div><div class="h-2.5 bg-surface-800 rounded animate-pulse w-1/2"></div></div></div>
+                </div>
+                <p class="text-center text-gray-500 text-sm mt-4">Scanning website for resources...</p>
+            </div>
+
+            <!-- Empty State -->
+            <div id="scannerEmpty" class="hidden text-center py-16">
+                <div class="w-16 h-16 mx-auto mb-4 rounded-2xl bg-surface-800 flex items-center justify-center">
+                    <svg class="w-8 h-8 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                </div>
+                <p class="text-gray-500 text-sm">No resources found</p>
+                <p class="text-gray-600 text-xs mt-1">Try a different URL or check if the page has downloadable content</p>
+            </div>
+
+            <!-- Resource Grid Content -->
+            <div id="scannerGrid" class="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3"></div>
+        </div>
+    </div>
+
+    <!-- Site Crawler Modal -->
+    <div id="crawlerModal" class="hidden fixed inset-0 z-50 modal-overlay flex flex-col">
+        <!-- Header -->
+        <div class="glass border-b border-white/5 px-6 py-4 flex items-center justify-between flex-shrink-0">
+            <div class="flex items-center gap-3 min-w-0">
+                <div class="w-8 h-8 rounded-lg bg-purple-500/20 flex items-center justify-center flex-shrink-0">
+                    <svg class="w-4 h-4 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                </div>
+                <div class="min-w-0">
+                    <h2 class="text-base font-bold">Site Crawler</h2>
+                    <p id="crawlerUrl" class="text-xs text-gray-500 truncate max-w-md"></p>
+                </div>
+            </div>
+            <div class="flex items-center gap-3">
+                <div class="flex items-center gap-2 text-xs text-gray-400">
+                    <label>Depth:</label>
+                    <select id="crawlDepth" class="bg-surface-900/80 border border-white/5 rounded-lg px-2 py-1 text-xs focus:outline-none glow-input">
+                        <option value="1">1</option>
+                        <option value="2">2</option>
+                        <option value="3" selected>3</option>
+                        <option value="5">5</option>
+                    </select>
+                </div>
+                <button onclick="closeCrawlerModal()" class="p-2 rounded-lg hover:bg-white/5 transition-colors">
+                    <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+        </div>
+
+        <!-- Controls -->
+        <div class="glass border-b border-white/5 px-6 py-2.5 flex items-center justify-between flex-shrink-0">
+            <div class="flex items-center gap-3">
+                <label class="flex items-center gap-2 cursor-pointer text-sm">
+                    <input type="checkbox" id="crawlerSelectAll" onchange="crawlerSelectAll(this.checked)" class="w-4 h-4 rounded border-white/10 bg-surface-900 text-omni-500 focus:ring-omni-500 focus:ring-offset-0 cursor-pointer">
+                    <span class="text-gray-400 text-xs font-medium">Select All</span>
+                </label>
+                <span id="crawlerSelectionInfo" class="text-xs text-gray-500">Selected: 0 pages</span>
+                <div class="relative ml-2">
+                    <svg class="w-3.5 h-3.5 text-gray-500 absolute left-2.5 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                    <input type="text" id="crawlerSearch" placeholder="Filter pages..."
+                        class="bg-surface-900/80 border border-white/5 rounded-lg pl-8 pr-3 py-1.5 text-xs w-48 focus:outline-none glow-input"
+                        oninput="filterCrawlerPages()">
+                </div>
+            </div>
+            <button id="crawlerScanBtn" onclick="scanSelectedPages()" disabled
+                class="btn-primary text-surface-900 font-bold py-2 px-5 rounded-lg flex items-center gap-2 text-xs whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                Scan Selected Pages
+            </button>
+        </div>
+
+        <!-- Page List -->
+        <div class="flex-1 overflow-y-auto px-6 py-4">
+            <div id="crawlerLoading" class="hidden text-center py-16">
+                <div class="inline-flex items-center gap-3 glass-card rounded-xl px-6 py-4">
+                    <div class="w-5 h-5 border-2 border-purple-400/30 border-t-purple-400 rounded-full animate-spin"></div>
+                    <div>
+                        <p class="text-sm font-medium text-gray-300">Crawling website...</p>
+                        <p id="crawlerStatus" class="text-xs text-gray-500 mt-0.5">Discovering pages...</p>
+                    </div>
+                </div>
+            </div>
+            <div id="crawlerEmpty" class="hidden text-center py-16">
+                <p class="text-gray-500 text-sm">No pages found</p>
+            </div>
+            <div id="crawlerList" class="space-y-1.5"></div>
+        </div>
+    </div>
+
+    <!-- Folder Organization Modal (shown before batch download) -->
+    <div id="folderOrgModal" class="hidden fixed inset-0 z-[60] modal-overlay flex items-center justify-center">
+        <div class="glass rounded-2xl p-6 w-full max-w-lg mx-4 scale-in">
+            <div class="flex items-center justify-between mb-5">
+                <h2 class="text-lg font-bold">Organize Downloads</h2>
+                <button onclick="closeFolderOrgModal()" class="p-1.5 rounded-lg hover:bg-white/5">
+                    <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+
+            <p class="text-xs text-gray-400 mb-4">Choose how to organize <span id="folderOrgCount" class="text-omni-400 font-semibold">0</span> files into folders:</p>
+
+            <div class="space-y-3 mb-5">
+                <label class="glass-card rounded-lg p-3 flex items-start gap-3 cursor-pointer has-[:checked]:border-omni-500/40">
+                    <input type="radio" name="orgMode" value="auto" checked class="mt-1 text-omni-500 focus:ring-omni-500">
+                    <div>
+                        <p class="text-sm font-medium">Auto-organize</p>
+                        <p class="text-xs text-gray-500 mt-0.5">Files sorted into folders by domain and URL path</p>
+                        <p class="text-[10px] text-gray-600 mt-1 font-mono">example.com/gallery/photos/</p>
+                    </div>
+                </label>
+                <label class="glass-card rounded-lg p-3 flex items-start gap-3 cursor-pointer has-[:checked]:border-omni-500/40">
+                    <input type="radio" name="orgMode" value="category" class="mt-1 text-omni-500 focus:ring-omni-500">
+                    <div>
+                        <p class="text-sm font-medium">By category</p>
+                        <p class="text-xs text-gray-500 mt-0.5">Sort into Images, Videos, Audio, Documents, etc.</p>
+                        <p class="text-[10px] text-gray-600 mt-1 font-mono">{domain}/{category}/</p>
+                    </div>
+                </label>
+                <label class="glass-card rounded-lg p-3 flex items-start gap-3 cursor-pointer has-[:checked]:border-omni-500/40">
+                    <input type="radio" name="orgMode" value="custom" class="mt-1 text-omni-500 focus:ring-omni-500">
+                    <div class="flex-1">
+                        <p class="text-sm font-medium">Custom rule</p>
+                        <p class="text-xs text-gray-500 mt-0.5">Define your own folder structure</p>
+                        <input type="text" id="customNamingRule" placeholder="{domain}/{path_slug}" value="{domain}/{path_slug}"
+                            class="mt-2 w-full bg-surface-900 border border-white/5 rounded-lg px-3 py-1.5 text-xs focus:outline-none glow-input font-mono">
+                        <p class="text-[10px] text-gray-600 mt-1">Placeholders: {domain} {path_slug} {category} {ext} {date} {year}</p>
+                    </div>
+                </label>
+                <label class="glass-card rounded-lg p-3 flex items-start gap-3 cursor-pointer has-[:checked]:border-omni-500/40">
+                    <input type="radio" name="orgMode" value="flat" class="mt-1 text-omni-500 focus:ring-omni-500">
+                    <div>
+                        <p class="text-sm font-medium">No organization</p>
+                        <p class="text-xs text-gray-500 mt-0.5">Download all files to the same folder</p>
+                    </div>
+                </label>
+            </div>
+
+            <div class="flex justify-end gap-3 pt-4 border-t border-white/5">
+                <button onclick="closeFolderOrgModal()" class="px-4 py-2 text-sm text-gray-400 hover:text-white rounded-lg hover:bg-white/5">Cancel</button>
+                <button onclick="confirmOrganizedDownload()" class="btn-primary px-5 py-2 text-sm font-semibold text-surface-900 rounded-lg">Download</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- HTML Analyzer Modal -->
+    <div id="analyzerModal" class="hidden fixed inset-0 z-50 modal-overlay flex flex-col">
+        <!-- Header -->
+        <div class="glass border-b border-white/5 px-6 py-4 flex items-center justify-between flex-shrink-0">
+            <div class="flex items-center gap-3 min-w-0">
+                <div class="w-8 h-8 rounded-lg bg-amber-500/20 flex items-center justify-center flex-shrink-0">
+                    <svg class="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/></svg>
+                </div>
+                <div class="min-w-0">
+                    <h2 class="text-base font-bold">HTML Analyzer</h2>
+                    <p class="text-xs text-gray-500">Paste raw HTML to extract downloadable resources</p>
+                </div>
+            </div>
+            <button onclick="closeAnalyzerModal()" class="p-2 rounded-lg hover:bg-white/5 transition-colors">
+                <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+        </div>
+        <!-- Stats Bar -->
+        <div id="analyzerStats" class="hidden glass border-b border-white/5 px-6 py-2.5 flex items-center gap-4 flex-shrink-0">
+            <span class="text-xs text-gray-400">Resources: <span id="analyzerStatResources" class="text-omni-400 font-semibold">0</span></span>
+            <span class="text-xs text-gray-400">Players: <span id="analyzerStatPlayers" class="text-amber-400 font-semibold">0</span></span>
+            <span class="text-xs text-gray-400">Security: <span id="analyzerStatSecurity" class="text-red-400 font-semibold">0</span></span>
+            <span class="text-xs text-gray-400">Meta Tags: <span id="analyzerStatMeta" class="text-purple-400 font-semibold">0</span></span>
+        </div>
+        <!-- Content -->
+        <div class="flex-1 overflow-y-auto px-6 py-4">
+            <!-- Input Section -->
+            <div id="analyzerInput" class="space-y-4 max-w-4xl mx-auto">
+                <div>
+                    <label class="block text-xs font-medium text-gray-400 mb-1.5">Raw HTML</label>
+                    <textarea id="analyzerHtml" rows="15" placeholder="Paste HTML source code here..."
+                        class="w-full bg-surface-900/80 border border-white/5 rounded-xl px-4 py-3 text-sm font-mono focus:outline-none glow-input placeholder-gray-600 resize-y"></textarea>
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-gray-400 mb-1.5">Source URL <span class="text-gray-600">(optional, for resolving relative URLs)</span></label>
+                    <input type="text" id="analyzerSourceUrl" placeholder="https://example.com/page"
+                        class="w-full bg-surface-900/80 border border-white/5 rounded-xl px-4 py-3 text-sm focus:outline-none glow-input placeholder-gray-600">
+                </div>
+                <button onclick="analyzeHTML()" class="px-6 py-3 rounded-xl flex items-center gap-2 text-sm font-bold bg-gradient-to-r from-amber-500 to-orange-500 text-surface-900 hover:from-amber-400 hover:to-orange-400 transition-all">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/></svg>
+                    Analyze
+                </button>
+            </div>
+            <!-- Results Section -->
+            <div id="analyzerResults" class="hidden space-y-6 max-w-5xl mx-auto">
+                <div id="analyzerResourcesSection" class="hidden">
+                    <h3 class="text-sm font-bold text-gray-300 mb-3 flex items-center gap-2">
+                        <svg class="w-4 h-4 text-omni-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                        Downloadable Resources
+                    </h3>
+                    <div class="glass-card rounded-xl overflow-hidden">
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-xs">
+                                <thead>
+                                    <tr class="border-b border-white/5 text-gray-500 uppercase tracking-wider">
+                                        <th class="px-4 py-2.5 text-left font-medium">Type</th>
+                                        <th class="px-4 py-2.5 text-left font-medium">URL</th>
+                                        <th class="px-4 py-2.5 text-left font-medium">Label</th>
+                                        <th class="px-4 py-2.5 text-left font-medium">Source</th>
+                                        <th class="px-4 py-2.5 text-right font-medium">Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="analyzerResourcesList"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+                <div id="analyzerPlayersSection" class="hidden">
+                    <h3 class="text-sm font-bold text-gray-300 mb-3 flex items-center gap-2">
+                        <svg class="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                        Embedded Players
+                    </h3>
+                    <div id="analyzerPlayersList" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+                </div>
+                <div id="analyzerSecuritySection" class="hidden">
+                    <h3 class="text-sm font-bold text-gray-300 mb-3 flex items-center gap-2">
+                        <svg class="w-4 h-4 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z"/></svg>
+                        Security &amp; Safeguards
+                    </h3>
+                    <div id="analyzerSecurityList" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
+                </div>
+                <div id="analyzerMetaSection" class="hidden">
+                    <h3 class="text-sm font-bold text-gray-300 mb-3 flex items-center gap-2">
+                        <svg class="w-4 h-4 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/></svg>
+                        Page Meta
+                    </h3>
+                    <div id="analyzerMetaList" class="glass-card rounded-xl p-4 text-xs space-y-2"></div>
+                </div>
+                <button onclick="resetAnalyzer()" class="text-xs text-gray-500 hover:text-gray-300 flex items-center gap-1.5 mt-4">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
+                    Analyze another page
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- cURL Import Modal -->
+    <div id="curlModal" class="hidden fixed inset-0 z-[60] modal-overlay flex items-center justify-center">
+        <div class="glass rounded-2xl p-6 w-full max-w-2xl mx-4 scale-in">
+            <div class="flex items-center justify-between mb-4">
+                <div class="flex items-center gap-3">
+                    <div class="w-8 h-8 rounded-lg bg-green-500/20 flex items-center justify-center">
+                        <svg class="w-4 h-4 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
+                    </div>
+                    <div>
+                        <h2 class="text-base font-bold">Import cURL</h2>
+                        <p class="text-xs text-gray-500">Paste a cURL command from browser DevTools</p>
+                    </div>
+                </div>
+                <button onclick="closeCurlModal()" class="p-1.5 rounded-lg hover:bg-white/5">
+                    <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <textarea id="curlInput" rows="6" placeholder="curl 'https://example.com/file.zip' -H 'Authorization: Bearer xxx' -H 'Cookie: session=abc'"
+                class="w-full bg-surface-900/80 border border-white/5 rounded-xl px-4 py-3 text-xs font-mono focus:outline-none glow-input placeholder-gray-600 resize-y mb-3"></textarea>
+            <p class="text-[10px] text-gray-600 mb-4">Tip: In Chrome DevTools Network tab, right-click any request → Copy → Copy as cURL</p>
+            <div class="flex justify-end gap-3">
+                <button onclick="closeCurlModal()" class="px-4 py-2 text-sm text-gray-400 hover:text-white rounded-lg hover:bg-white/5">Cancel</button>
+                <button onclick="submitCurl()" class="px-5 py-2 text-sm font-semibold rounded-lg bg-gradient-to-r from-green-500 to-emerald-500 text-surface-900">Import & Download</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Request Inspector Modal -->
+    <div id="inspectorModal" class="hidden fixed inset-0 z-[60] modal-overlay flex items-center justify-center">
+        <div class="glass rounded-2xl p-6 w-full max-w-2xl mx-4 max-h-[80vh] flex flex-col scale-in">
+            <div class="flex items-center justify-between mb-4">
+                <div class="flex items-center gap-3">
+                    <div class="w-8 h-8 rounded-lg bg-blue-500/20 flex items-center justify-center">
+                        <svg class="w-4 h-4 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
+                    </div>
+                    <h2 class="text-base font-bold">Request Inspector</h2>
+                </div>
+                <button onclick="closeInspector()" class="p-1.5 rounded-lg hover:bg-white/5">
+                    <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <!-- URL input -->
+            <div id="inspectorInputSection" class="flex gap-2 mb-4">
+                <input type="text" id="inspectorUrl" placeholder="Enter URL to inspect..."
+                    class="flex-1 bg-surface-900/80 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input"
+                    onkeydown="if(event.key==='Enter')runInspect()">
+                <button onclick="runInspect()" class="px-4 py-2 text-sm font-semibold rounded-lg bg-gradient-to-r from-blue-500 to-cyan-500 text-white">Inspect</button>
+            </div>
+            <!-- Loading -->
+            <div id="inspectorLoading" class="hidden text-center py-8">
+                <div class="w-5 h-5 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin mx-auto mb-2"></div>
+                <p class="text-xs text-gray-500">Probing server...</p>
+            </div>
+            <!-- Results -->
+            <div id="inspectorResults" class="hidden flex-1 overflow-y-auto space-y-3">
+                <!-- Status -->
+                <div id="inspectorStatus" class="glass-card rounded-lg p-3"></div>
+                <!-- Redirects -->
+                <div id="inspectorRedirects" class="hidden glass-card rounded-lg p-3"></div>
+                <!-- Info grid -->
+                <div class="grid grid-cols-2 gap-3">
+                    <div class="glass-card rounded-lg p-3">
+                        <p class="text-[10px] text-gray-500 uppercase tracking-wider mb-1">Content Type</p>
+                        <p id="inspContentType" class="text-xs font-mono text-gray-300"></p>
+                    </div>
+                    <div class="glass-card rounded-lg p-3">
+                        <p class="text-[10px] text-gray-500 uppercase tracking-wider mb-1">Content Length</p>
+                        <p id="inspContentLength" class="text-xs font-mono text-gray-300"></p>
+                    </div>
+                    <div class="glass-card rounded-lg p-3">
+                        <p class="text-[10px] text-gray-500 uppercase tracking-wider mb-1">Resume Support</p>
+                        <p id="inspRangeSupport" class="text-xs font-medium"></p>
+                    </div>
+                    <div class="glass-card rounded-lg p-3">
+                        <p class="text-[10px] text-gray-500 uppercase tracking-wider mb-1">Server</p>
+                        <p id="inspServer" class="text-xs font-mono text-gray-300"></p>
+                    </div>
+                </div>
+                <!-- SSL -->
+                <div id="inspectorSSL" class="hidden glass-card rounded-lg p-3"></div>
+                <!-- Headers table -->
+                <div class="glass-card rounded-lg overflow-hidden">
+                    <p class="text-[10px] text-gray-500 uppercase tracking-wider px-3 pt-2 pb-1">Response Headers</p>
+                    <div class="max-h-48 overflow-y-auto">
+                        <table class="w-full text-[11px]">
+                            <tbody id="inspHeadersBody"></tbody>
+                        </table>
+                    </div>
+                </div>
+                <!-- Actions -->
+                <div class="flex gap-2">
+                    <button onclick="inspectorDownload()" class="btn-primary px-4 py-2 text-xs font-semibold text-surface-900 rounded-lg">Download This URL</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Scheduler Modal -->
+    <div id="schedulerModal" class="hidden fixed inset-0 z-50 modal-overlay flex items-center justify-center">
+        <div class="glass rounded-2xl p-6 w-full max-w-lg mx-4 max-h-[80vh] flex flex-col scale-in">
+            <div class="flex items-center justify-between mb-5">
+                <div class="flex items-center gap-3">
+                    <div class="w-8 h-8 rounded-lg bg-omni-500/20 flex items-center justify-center">
+                        <svg class="w-4 h-4 text-omni-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                    </div>
+                    <h2 class="text-lg font-bold">Download Scheduler</h2>
+                </div>
+                <button onclick="closeScheduler()" class="p-1.5 rounded-lg hover:bg-white/5">
+                    <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+
+            <!-- Add new scheduled download -->
+            <div class="glass-card rounded-xl p-4 mb-4">
+                <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-3">Schedule New Download</h3>
+                <div class="space-y-3">
+                    <input type="text" id="schedUrl" placeholder="URL to download..."
+                        class="w-full bg-surface-900/80 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input placeholder-gray-600">
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-[10px] text-gray-500 mb-1">Date</label>
+                            <input type="date" id="schedDate"
+                                class="w-full bg-surface-900/80 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input text-gray-300">
+                        </div>
+                        <div>
+                            <label class="block text-[10px] text-gray-500 mb-1">Time</label>
+                            <input type="time" id="schedTime"
+                                class="w-full bg-surface-900/80 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input text-gray-300">
+                        </div>
+                    </div>
+                    <button onclick="addScheduledDownload()" class="btn-primary w-full py-2 text-sm font-semibold text-surface-900 rounded-lg flex items-center justify-center gap-2">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
+                        Schedule Download
+                    </button>
+                </div>
+            </div>
+
+            <!-- Scheduled downloads list -->
+            <div class="flex-1 overflow-y-auto space-y-2" id="scheduledList">
+                <p class="text-center text-gray-600 text-xs py-6">No scheduled downloads</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Onboarding Modal -->
+    <div id="onboardingOverlay" class="onboarding-overlay hidden">
+        <div class="onboarding-card">
+            <!-- Slide 1: Welcome -->
+            <div class="onboarding-slide active" data-slide="0">
+                <div class="text-center mb-8">
+                    <div class="w-14 h-14 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-omni-500 to-omni-400 flex items-center justify-center font-black text-surface-900 text-xl tracking-tight">O</div>
+                    <h2 class="text-2xl font-extrabold mb-2">Welcome to OMNI</h2>
+                    <p class="text-gray-400 text-sm">The most powerful download manager ever built</p>
+                </div>
+                <div class="grid grid-cols-2 gap-3 mb-8">
+                    <div class="onboarding-feature-card">
+                        <svg class="w-6 h-6 text-omni-400 mx-auto mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                        <p class="text-xs font-semibold text-gray-200">Download Anything</p>
+                        <p class="text-[10px] text-gray-500 mt-1">Files, videos, playlists</p>
+                    </div>
+                    <div class="onboarding-feature-card">
+                        <svg class="w-6 h-6 text-omni-400 mx-auto mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                        <p class="text-xs font-semibold text-gray-200">Scan Websites</p>
+                        <p class="text-[10px] text-gray-500 mt-1">Find every file on a page</p>
+                    </div>
+                    <div class="onboarding-feature-card">
+                        <svg class="w-6 h-6 text-purple-400 mx-auto mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                        <p class="text-xs font-semibold text-gray-200">Crawl Sites</p>
+                        <p class="text-[10px] text-gray-500 mt-1">Discover all pages on a site</p>
+                    </div>
+                    <div class="onboarding-feature-card">
+                        <svg class="w-6 h-6 text-green-400 mx-auto mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
+                        <p class="text-xs font-semibold text-gray-200">Compress Files</p>
+                        <p class="text-[10px] text-gray-500 mt-1">Auto-compress after download</p>
+                    </div>
+                </div>
+                <div class="flex items-center justify-between">
+                    <div class="onboarding-dots">
+                        <div class="onboarding-dot active"></div>
+                        <div class="onboarding-dot"></div>
+                        <div class="onboarding-dot"></div>
+                    </div>
+                    <button onclick="nextOnboardingSlide()" class="btn-primary text-surface-900 font-bold py-2.5 px-6 rounded-xl text-sm">Next</button>
+                </div>
+            </div>
+
+            <!-- Slide 2: How It Works -->
+            <div class="onboarding-slide" data-slide="1">
+                <div class="text-center mb-6">
+                    <h2 class="text-xl font-extrabold mb-1">How It Works</h2>
+                    <p class="text-gray-500 text-sm">Three simple steps to download anything</p>
+                </div>
+                <div class="space-y-1 mb-4">
+                    <div class="onboarding-step">
+                        <div class="onboarding-step-num">1</div>
+                        <div>
+                            <p class="text-sm font-semibold text-gray-200">Paste any URL</p>
+                            <p class="text-xs text-gray-500 mt-0.5">Drop a link into the input bar at the top</p>
+                        </div>
+                    </div>
+                    <div class="onboarding-step">
+                        <div class="onboarding-step-num">2</div>
+                        <div>
+                            <p class="text-sm font-semibold text-gray-200">Choose quality</p>
+                            <p class="text-xs text-gray-500 mt-0.5">Videos auto-detect available formats and resolutions</p>
+                        </div>
+                    </div>
+                    <div class="onboarding-step">
+                        <div class="onboarding-step-num">3</div>
+                        <div>
+                            <p class="text-sm font-semibold text-gray-200">Downloads start instantly</p>
+                            <p class="text-xs text-gray-500 mt-0.5">Multi-threaded engine maximizes your bandwidth</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="glass-card rounded-lg p-3 mb-6">
+                    <p class="text-[11px] text-gray-400 text-center">Works with YouTube, Instagram, TikTok, Twitter, and 1000+ sites</p>
+                </div>
+                <div class="flex items-center justify-between">
+                    <div class="onboarding-dots">
+                        <div class="onboarding-dot"></div>
+                        <div class="onboarding-dot active"></div>
+                        <div class="onboarding-dot"></div>
+                    </div>
+                    <div class="flex gap-2">
+                        <button onclick="prevOnboardingSlide()" class="px-4 py-2.5 text-sm text-gray-400 hover:text-white rounded-xl hover:bg-white/5 transition-colors">Back</button>
+                        <button onclick="nextOnboardingSlide()" class="btn-primary text-surface-900 font-bold py-2.5 px-6 rounded-xl text-sm">Next</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Slide 3: Pro Tips -->
+            <div class="onboarding-slide" data-slide="2">
+                <div class="text-center mb-6">
+                    <h2 class="text-xl font-extrabold mb-1">Pro Tips</h2>
+                    <p class="text-gray-500 text-sm">Get the most out of OMNI</p>
+                </div>
+                <div class="space-y-2 mb-6">
+                    <div class="onboarding-tip">
+                        <kbd>Ctrl+V</kbd>
+                        <span class="text-xs text-gray-300">Auto-paste from clipboard and start downloading</span>
+                    </div>
+                    <div class="onboarding-tip">
+                        <kbd>SCAN</kbd>
+                        <span class="text-xs text-gray-300">Find all downloadable files on any webpage</span>
+                    </div>
+                    <div class="onboarding-tip">
+                        <kbd>CRAWL</kbd>
+                        <span class="text-xs text-gray-300">Discover every page on a website for batch downloads</span>
+                    </div>
+                    <div class="onboarding-tip">
+                        <kbd>ANALYZE</kbd>
+                        <span class="text-xs text-gray-300">Inspect raw HTML source for hidden media files</span>
+                    </div>
+                </div>
+                <p class="text-center text-xs text-gray-500 mb-6">Click Get Started to begin!</p>
+                <div class="flex items-center justify-between">
+                    <div class="onboarding-dots">
+                        <div class="onboarding-dot"></div>
+                        <div class="onboarding-dot"></div>
+                        <div class="onboarding-dot active"></div>
+                    </div>
+                    <div class="flex gap-2">
+                        <button onclick="prevOnboardingSlide()" class="px-4 py-2.5 text-sm text-gray-400 hover:text-white rounded-xl hover:bg-white/5 transition-colors">Back</button>
+                        <button onclick="completeOnboarding()" class="btn-primary text-surface-900 font-bold py-2.5 px-6 rounded-xl text-sm">Get Started</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- About Modal -->
+    <div id="aboutModal" class="hidden fixed inset-0 z-[60] modal-overlay flex items-center justify-center">
+        <div class="glass rounded-2xl p-8 w-full max-w-md mx-4 scale-in text-center">
+            <!-- Logo -->
+            <div class="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-omni-500 to-omni-400 flex items-center justify-center font-black text-surface-900 text-2xl shadow-lg shadow-omni-500/20">O</div>
+            <h2 class="text-xl font-black tracking-tight mb-1">OMNI</h2>
+            <p class="text-xs text-gray-500 uppercase tracking-widest mb-4">Universal Download Engine</p>
+            <p id="aboutVersion" class="text-sm text-omni-400 font-semibold mb-6">v3.0.0</p>
+
+            <!-- System Info -->
+            <div class="glass-card rounded-xl p-4 text-left mb-6">
+                <div class="grid grid-cols-2 gap-2 text-xs">
+                    <div class="text-gray-500">Python</div><div id="aboutPython" class="text-gray-300 font-mono">—</div>
+                    <div class="text-gray-500">yt-dlp</div><div id="aboutYtdlp" class="text-gray-300 font-mono">—</div>
+                    <div class="text-gray-500">FFmpeg</div><div id="aboutFfmpeg" class="text-gray-300 font-mono">—</div>
+                    <div class="text-gray-500">aria2c</div><div id="aboutAria2c" class="text-gray-300 font-mono">—</div>
+                    <div class="text-gray-500">Platform</div><div id="aboutPlatform" class="text-gray-300 font-mono">—</div>
+                    <div class="text-gray-500">Architecture</div><div id="aboutArch" class="text-gray-300 font-mono">—</div>
+                </div>
+            </div>
+
+            <!-- Credits -->
+            <p class="text-[11px] text-gray-500 mb-1">Built with care by <a href="https://cipherforces.com" target="_blank" class="text-omni-400 hover:text-omni-300 transition-colors">CipherForces</a></p>
+            <p class="text-[10px] text-gray-600 mb-4">Open Source — MIT License</p>
+
+            <!-- Links -->
+            <div class="flex items-center justify-center gap-4 mb-6">
+                <a href="https://github.com/cipherforces/omni" target="_blank" class="text-xs text-gray-400 hover:text-omni-400 transition-colors flex items-center gap-1">
+                    <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24"><path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/></svg>
+                    GitHub
+                </a>
+                <a href="https://cipherforces.com" target="_blank" class="text-xs text-gray-400 hover:text-omni-400 transition-colors flex items-center gap-1">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9"/></svg>
+                    Website
+                </a>
+            </div>
+
+            <button onclick="closeAbout()" class="px-6 py-2 text-sm text-gray-400 hover:text-white rounded-lg hover:bg-white/5 transition-colors">Close</button>
+        </div>
+    </div>
+
+    <!-- Keyboard Shortcuts Modal -->
+    <div id="shortcutsModal" class="hidden fixed inset-0 z-[60] modal-overlay flex items-center justify-center">
+        <div class="glass rounded-2xl p-6 w-full max-w-lg mx-4 scale-in">
+            <div class="flex items-center justify-between mb-5">
+                <h2 class="text-lg font-bold">Keyboard Shortcuts</h2>
+                <button onclick="closeShortcuts()" class="p-1.5 rounded-lg hover:bg-white/5">
+                    <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <div class="grid grid-cols-2 gap-x-8 gap-y-2">
+                <div class="flex items-center justify-between py-1.5">
+                    <span class="text-xs text-gray-400">Paste & Download</span>
+                    <div class="flex gap-1"><kbd class="px-1.5 py-0.5 rounded bg-surface-800 border border-white/10 text-[10px] font-mono text-gray-300">Ctrl</kbd><kbd class="px-1.5 py-0.5 rounded bg-surface-800 border border-white/10 text-[10px] font-mono text-gray-300">V</kbd></div>
+                </div>
+                <div class="flex items-center justify-between py-1.5">
+                    <span class="text-xs text-gray-400">Open Scanner</span>
+                    <div class="flex gap-1"><kbd class="px-1.5 py-0.5 rounded bg-surface-800 border border-white/10 text-[10px] font-mono text-gray-300">Ctrl</kbd><kbd class="px-1.5 py-0.5 rounded bg-surface-800 border border-white/10 text-[10px] font-mono text-gray-300">S</kbd></div>
+                </div>
+                <div class="flex items-center justify-between py-1.5">
+                    <span class="text-xs text-gray-400">Toggle Queue</span>
+                    <div class="flex gap-1"><kbd class="px-1.5 py-0.5 rounded bg-surface-800 border border-white/10 text-[10px] font-mono text-gray-300">Ctrl</kbd><kbd class="px-1.5 py-0.5 rounded bg-surface-800 border border-white/10 text-[10px] font-mono text-gray-300">D</kbd></div>
+                </div>
+                <div class="flex items-center justify-between py-1.5">
+                    <span class="text-xs text-gray-400">Cancel Download</span>
+                    <div class="flex gap-1"><kbd class="px-1.5 py-0.5 rounded bg-surface-800 border border-white/10 text-[10px] font-mono text-gray-300">Del</kbd></div>
+                </div>
+                <div class="flex items-center justify-between py-1.5">
+                    <span class="text-xs text-gray-400">Close Modal</span>
+                    <div class="flex gap-1"><kbd class="px-1.5 py-0.5 rounded bg-surface-800 border border-white/10 text-[10px] font-mono text-gray-300">Esc</kbd></div>
+                </div>
+                <div class="flex items-center justify-between py-1.5">
+                    <span class="text-xs text-gray-400">Show Shortcuts</span>
+                    <div class="flex gap-1"><kbd class="px-1.5 py-0.5 rounded bg-surface-800 border border-white/10 text-[10px] font-mono text-gray-300">?</kbd></div>
+                </div>
+                <div class="flex items-center justify-between py-1.5">
+                    <span class="text-xs text-gray-400">Focus URL Input</span>
+                    <div class="flex gap-1"><kbd class="px-1.5 py-0.5 rounded bg-surface-800 border border-white/10 text-[10px] font-mono text-gray-300">/</kbd></div>
+                </div>
+                <div class="flex items-center justify-between py-1.5">
+                    <span class="text-xs text-gray-400">Toggle Theme</span>
+                    <div class="flex gap-1"><kbd class="px-1.5 py-0.5 rounded bg-surface-800 border border-white/10 text-[10px] font-mono text-gray-300">Ctrl</kbd><kbd class="px-1.5 py-0.5 rounded bg-surface-800 border border-white/10 text-[10px] font-mono text-gray-300">T</kbd></div>
+                </div>
+            </div>
+            <div class="mt-5 pt-4 border-t border-white/5 text-center">
+                <button onclick="closeShortcuts()" class="px-5 py-2 text-sm text-gray-400 hover:text-white rounded-lg hover:bg-white/5">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Batch Download Modal -->
+    <div id="batchModal" class="hidden fixed inset-0 z-[60] modal-overlay flex items-center justify-center">
+        <div class="glass rounded-2xl p-6 w-full max-w-2xl mx-4 max-h-[80vh] flex flex-col scale-in">
+            <div class="flex items-center justify-between mb-4">
+                <div class="flex items-center gap-3">
+                    <div class="w-8 h-8 rounded-lg bg-omni-500/20 flex items-center justify-center">
+                        <svg class="w-4 h-4 text-omni-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                    </div>
+                    <div>
+                        <h2 class="text-base font-bold">Batch Download</h2>
+                        <p id="batchCount" class="text-xs text-gray-500">0 URLs detected</p>
+                    </div>
+                </div>
+                <button onclick="closeBatchModal()" class="p-1.5 rounded-lg hover:bg-white/5">
+                    <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <!-- URL list with checkboxes -->
+            <div id="batchUrlList" class="flex-1 overflow-y-auto space-y-1 mb-4"></div>
+            <div class="flex items-center justify-between pt-3 border-t border-white/5">
+                <label class="flex items-center gap-2 cursor-pointer text-sm">
+                    <input type="checkbox" id="batchSelectAll" onchange="batchToggleAll(this.checked)" class="w-4 h-4 rounded" checked>
+                    <span class="text-gray-400 text-xs">Select All</span>
+                </label>
+                <div class="flex gap-2">
+                    <button onclick="closeBatchModal()" class="px-4 py-2 text-sm text-gray-400 hover:text-white rounded-lg hover:bg-white/5">Cancel</button>
+                    <button onclick="startBatchDownload()" class="btn-primary px-5 py-2 text-sm font-semibold text-surface-900 rounded-lg">Download Selected</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Statistics Modal -->
+    <div id="statsModal" class="hidden fixed inset-0 z-[60] modal-overlay flex items-center justify-center">
+        <div class="glass rounded-2xl p-6 w-full max-w-2xl mx-4 scale-in">
+            <div class="flex items-center justify-between mb-5">
+                <h2 class="text-lg font-bold">Download Statistics</h2>
+                <button onclick="closeStats()" class="p-1.5 rounded-lg hover:bg-white/5">
+                    <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+
+            <!-- Stat cards grid -->
+            <div class="grid grid-cols-4 gap-3 mb-5">
+                <div class="glass-card rounded-xl p-3 text-center">
+                    <p id="statTotalDownloads" class="text-xl font-bold text-omni-400">0</p>
+                    <p class="text-[10px] text-gray-500 mt-1">Total Downloads</p>
+                </div>
+                <div class="glass-card rounded-xl p-3 text-center">
+                    <p id="statTotalBytes" class="text-xl font-bold text-green-400">0 B</p>
+                    <p class="text-[10px] text-gray-500 mt-1">Data Downloaded</p>
+                </div>
+                <div class="glass-card rounded-xl p-3 text-center">
+                    <p id="statAvgSpeed" class="text-xl font-bold text-blue-400">0 B/s</p>
+                    <p class="text-[10px] text-gray-500 mt-1">Avg Speed</p>
+                </div>
+                <div class="glass-card rounded-xl p-3 text-center">
+                    <p id="statPeakSpeed" class="text-xl font-bold text-yellow-400">0 B/s</p>
+                    <p class="text-[10px] text-gray-500 mt-1">Peak Speed</p>
+                </div>
+            </div>
+
+            <!-- Two column layout -->
+            <div class="grid grid-cols-2 gap-4">
+                <!-- Top domains -->
+                <div class="glass-card rounded-xl p-4">
+                    <p class="text-xs font-semibold text-gray-400 mb-3">Top Domains</p>
+                    <div id="statTopDomains" class="space-y-2"></div>
+                </div>
+                <!-- Activity chart -->
+                <div class="glass-card rounded-xl p-4">
+                    <p class="text-xs font-semibold text-gray-400 mb-3">Last 30 Days</p>
+                    <div id="statActivityChart" class="flex items-end gap-1 h-24"></div>
+                </div>
+            </div>
+
+            <div class="mt-5 pt-4 border-t border-white/5 flex justify-between items-center">
+                <p id="statTotalTime" class="text-xs text-gray-500"></p>
+                <button onclick="closeStats()" class="px-5 py-2 text-sm text-gray-400 hover:text-white rounded-lg hover:bg-white/5">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Container -->
+    <div id="toastContainer" class="fixed bottom-6 right-6 z-[100] space-y-2 flex flex-col items-end"></div>
+
+    <script src="app.js"></script>
+</body>
+</html>

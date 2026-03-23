@@ -1,0 +1,28 @@
+name: Feature Request
+description: Suggest a new feature
+labels: [enhancement]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Feature Description
+      description: Describe the feature you'd like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use Case
+      description: Why do you need this? What problem does it solve?
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - Download Engine
+        - Video/Media
+        - Website Scanner
+        - CLI/API
+        - UI/UX
+        - File Management
+        - Other
