@@ -1,6 +1,6 @@
-# Contributing to OMNI
+# Contributing to Frostflow
 
-Thank you for your interest in contributing to OMNI. This guide covers everything you need to get started.
+Thank you for your interest in contributing to Frostflow. This guide covers everything you need to get started.
 
 ---
 
@@ -16,8 +16,8 @@ Thank you for your interest in contributing to OMNI. This guide covers everythin
 ### Clone and Install
 
 ```bash
-git clone https://github.com/cipherforces/omni-downloader.git
-cd omni-downloader
+git clone https://github.com/dbeglaryan/frostflow.git
+cd frostflow
 python -m venv .venv
 source .venv/bin/activate      # Linux/macOS
 .venv\Scripts\activate         # Windows
@@ -50,7 +50,7 @@ pytest tests/ -v
 - **Line length**: 120 characters maximum.
 - **Formatting**: Follow the patterns already established in each module. The codebase uses `async`/`await` extensively; ensure async paths are properly awaited.
 - **Imports**: Standard library first, then third-party, then local (`core.*`). One blank line between groups.
-- **Logging**: Use the `logging` module via `log = logging.getLogger("omni.<module>")`. Avoid `print()` in library code.
+- **Logging**: Use the `logging` module via `log = logging.getLogger("frostflow.<module>")`. Avoid `print()` in library code.
 - **Strings**: Double quotes for user-facing strings and docstrings, single or double for internal use -- just stay consistent within a file.
 - **Error handling**: Catch specific exceptions. Never use bare `except:`. Propagate errors with meaningful messages.
 
@@ -143,7 +143,7 @@ When opening an issue, include:
 
 - **Steps to reproduce** the problem, with the exact URL or input used (redact credentials).
 - **Expected vs. actual behavior**.
-- **OMNI version** (`omni-dl version`).
+- **Frostflow version** (`frostflow version`).
 - **Python version and OS** (`python --version`, operating system name and version).
 - **Error logs** -- copy the terminal output or attach a log file. Run with `--no-color` for cleaner log output.
 

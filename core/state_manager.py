@@ -5,7 +5,7 @@ import json
 from contextlib import asynccontextmanager
 
 
-DB_PATH = os.path.join(os.path.expanduser("~"), ".omni-downloader", "omni_state.db")
+DB_PATH = os.path.join(os.path.expanduser("~"), ".frostflow", "frostflow_state.db")
 
 # Shared busy timeout (ms) — wait up to 30s for write lock instead of failing
 _BUSY_TIMEOUT = 30000

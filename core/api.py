@@ -1,19 +1,19 @@
-"""OMNI Download Manager — Professional CLI & REST API.
+"""Frostflow Download Manager — Professional CLI & REST API.
 
 CLI Commands:
-    omni-dl download URL          Download a single URL
-    omni-dl batch FILE            Download URLs from a text file
-    omni-dl scan URL              Scan webpage for resources
-    omni-dl crawl URL             Crawl website for pages
-    omni-dl playlist URL          Download YouTube playlist
-    omni-dl inspect URL           Probe URL and show headers/info
-    omni-dl curl "CURL_COMMAND"   Import and execute cURL command
-    omni-dl queue list            Show download queue
-    omni-dl history               Show/export download history
-    omni-dl server                Start REST API server
-    omni-dl config get KEY        Read config value
-    omni-dl config set KEY VALUE  Set config value
-    omni-dl version               Show version and system info
+    frostflow download URL          Download a single URL
+    frostflow batch FILE            Download URLs from a text file
+    frostflow scan URL              Scan webpage for resources
+    frostflow crawl URL             Crawl website for pages
+    frostflow playlist URL          Download YouTube playlist
+    frostflow inspect URL           Probe URL and show headers/info
+    frostflow curl "CURL_COMMAND"   Import and execute cURL command
+    frostflow queue list            Show download queue
+    frostflow history               Show/export download history
+    frostflow server                Start REST API server
+    frostflow config get KEY        Read config value
+    frostflow config set KEY VALUE  Set config value
+    frostflow version               Show version and system info
 """
 
 import argparse
@@ -64,7 +64,7 @@ from .scraper import WebsiteScanner, SiteCrawler
 from .state_manager import StateManager
 from .utils import format_size, format_speed
 
-log = logging.getLogger("omni.api")
+log = logging.getLogger("frostflow.api")
 
 # ── Version ──
 OMNI_VERSION = "3.0.0"
@@ -99,15 +99,15 @@ def _sha256_file(filepath: str) -> str:
 
 
 def _print_banner():
-    """Print the OMNI startup banner."""
+    """Print the Frostflow startup banner."""
     banner_text = (
-        "[bold cyan]  ██████╗ ███╗   ███╗███╗   ██╗██╗[/]\n"
-        "[bold cyan] ██╔═══██╗████╗ ████║████╗  ██║██║[/]\n"
-        "[bold cyan] ██║   ██║██╔████╔██║██╔██╗ ██║██║[/]\n"
-        "[bold cyan] ██║   ██║██║╚██╔╝██║██║╚██╗██║██║[/]\n"
-        "[bold cyan] ╚██████╔╝██║ ╚═╝ ██║██║ ╚████║██║[/]\n"
-        "[bold cyan]  ╚═════╝ ╚═╝     ╚═╝╚═╝  ╚═══╝╚═╝[/]\n"
-        "[dim]High-Performance Download Manager[/]"
+        "[bold cyan] ███████╗██████╗  ██████╗ ███████╗████████╗███████╗██╗      ██████╗ ██╗    ██╗[/]\n"
+        "[bold cyan] ██╔════╝██╔══██╗██╔═══██╗██╔════╝╚══██╔══╝██╔════╝██║     ██╔═══██╗██║    ██║[/]\n"
+        "[bold cyan] █████╗  ██████╔╝██║   ██║███████╗   ██║   █████╗  ██║     ██║   ██║██║ █╗ ██║[/]\n"
+        "[bold cyan] ██╔══╝  ██╔══██╗██║   ██║╚════██║   ██║   ██╔══╝  ██║     ██║   ██║██║███╗██║[/]\n"
+        "[bold cyan] ██║     ██║  ██║╚██████╔╝███████║   ██║   ██║     ███████╗╚██████╔╝╚███╔███╔╝[/]\n"
+        "[bold cyan] ╚═╝     ╚═╝  ╚═╝ ╚═════╝ ╚══════╝   ╚═╝   ╚═╝     ╚══════╝ ╚═════╝  ╚══╝╚══╝ [/]\n"
+        "[dim]Universal Download Engine[/]"
     )
     console.print(Panel(banner_text, border_style="cyan", padding=(0, 2)))
 
@@ -1128,7 +1128,7 @@ def _cli_history(args) -> int:
 
         # Export
         if export_format:
-            output_path = export_output or f"omni_history.{export_format}"
+            output_path = export_output or f"frostflow_history.{export_format}"
             if export_format == "json":
                 with open(output_path, "w", encoding="utf-8") as f:
                     json.dump(history, f, indent=2)
@@ -1204,11 +1204,11 @@ def _cli_config(args) -> int:
 
 def _cli_version(args) -> int:
     """CLI: show version and system info."""
-    table = Table(show_header=False, box=box.SIMPLE, title="OMNI Download Manager")
+    table = Table(show_header=False, box=box.SIMPLE, title="Frostflow — Universal Download Engine")
     table.add_column(style="bold", width=18)
     table.add_column()
 
-    table.add_row("OMNI Version", OMNI_VERSION)
+    table.add_row("Frostflow Version", OMNI_VERSION)
     table.add_row("Python", platform.python_version())
 
     # yt-dlp version
@@ -1510,7 +1510,7 @@ def start_api_server(host="0.0.0.0", port=8420):
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
         datefmt="%H:%M:%S",
     )
-    log.info(f"Starting OMNI REST API on {host}:{port}")
+    log.info(f"Starting Frostflow REST API on {host}:{port}")
     app = create_api_app()
     web.run_app(app, host=host, port=port, print=lambda msg: log.info(msg))
 
@@ -1522,17 +1522,17 @@ def start_api_server(host="0.0.0.0", port=8420):
 def build_cli_parser() -> argparse.ArgumentParser:
     """Build the comprehensive argparse CLI parser."""
     parser = argparse.ArgumentParser(
-        prog="omni-dl",
-        description="OMNI Download Manager — high-performance multi-connection downloader",
+        prog="frostflow",
+        description="Frostflow — Universal Download Engine — high-performance multi-connection downloader",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
-            "  omni-dl download https://example.com/file.zip\n"
-            "  omni-dl download https://example.com/file.zip -c 64 -o ~/Downloads\n"
-            "  omni-dl batch urls.txt --parallel 5\n"
-            "  omni-dl scan https://example.com --filter images\n"
-            "  omni-dl inspect https://example.com/file.zip\n"
-            "  omni-dl server --port 8420\n"
+            "  frostflow download https://example.com/file.zip\n"
+            "  frostflow download https://example.com/file.zip -c 64 -o ~/Downloads\n"
+            "  frostflow batch urls.txt --parallel 5\n"
+            "  frostflow scan https://example.com --filter images\n"
+            "  frostflow inspect https://example.com/file.zip\n"
+            "  frostflow server --port 8420\n"
         ),
     )
     sub = parser.add_subparsers(dest="command", help="Available commands")

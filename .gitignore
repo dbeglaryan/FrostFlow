@@ -29,8 +29,8 @@ venv/
 Thumbs.db
 desktop.ini
 
-# OMNI application data
-.omni-downloader/
+# Frostflow application data
+.frostflow/
 config.json
 cookies.txt
 *.db

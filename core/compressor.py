@@ -1,4 +1,4 @@
-"""Media compression module for Omni-Downloader.
+"""Media compression module for Frostflow.
 
 Provides video compression (via ffmpeg) and image compression (via Pillow)
 with batch operations and stats tracking. Both dependencies are optional —
@@ -36,7 +36,7 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff", ".tif"}
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v"}
 
 # Marker to detect already-compressed files
-_COMPRESSED_MARKER = ".omni_compressed"
+_COMPRESSED_MARKER = ".frostflow_compressed"
 
 
 # ───────────────────────── Availability checks ─────────────────────────

@@ -88,7 +88,7 @@ const NOTIFICATION_SOUNDS = {
 };
 
 function playNotificationSound() {
-    const soundType = localStorage.getItem('omni-sound-type') || 'chime';
+    const soundType = localStorage.getItem('frostflow-sound-type') || 'chime';
     if (soundType === 'none') return;
     try {
         const player = NOTIFICATION_SOUNDS[soundType];
@@ -643,7 +643,7 @@ function load_settings(settings) {
     document.getElementById("settCategorize").checked = settings.auto_categorize !== false;
     document.getElementById("settChecksum").checked = settings.checksum_verify !== false;
     document.getElementById("settAutoRetry").checked = !!settings.auto_retry;
-    const soundType = localStorage.getItem('omni-sound-type') || 'chime';
+    const soundType = localStorage.getItem('frostflow-sound-type') || 'chime';
     const soundSel = document.getElementById("settSoundType");
     if (soundSel) soundSel.value = soundType;
     document.getElementById("settAutoCompress").checked = !!settings.auto_compress;
@@ -859,7 +859,7 @@ function saveSettings() {
     };
     eel.save_settings(settings);
     const soundSel = document.getElementById("settSoundType");
-    if (soundSel) localStorage.setItem('omni-sound-type', soundSel.value);
+    if (soundSel) localStorage.setItem('frostflow-sound-type', soundSel.value);
     closeSettings();
     showToast("Settings saved", "success");
 }
@@ -1009,9 +1009,9 @@ function updateGlobalStats() {
             }
         });
         const avgPercent = count > 0 ? Math.round(totalPercent / count) : 0;
-        document.title = `OMNI (${avgPercent}%) — ${activeCount} active`;
+        document.title = `Frostflow (${avgPercent}%) — ${activeCount} active`;
     } else {
-        document.title = "OMNI - Universal Download Engine";
+        document.title = "Frostflow — Universal Download Engine";
     }
 }
 
@@ -2436,7 +2436,7 @@ document.addEventListener("click", (e) => {
 let onboardingSlide = 0;
 
 function showOnboarding() {
-    if (localStorage.getItem("omni_onboarded")) return;
+    if (localStorage.getItem("frostflow_onboarded")) return;
     const overlay = document.getElementById("onboardingOverlay");
     overlay.classList.remove("hidden");
 }
@@ -2459,7 +2459,7 @@ function updateOnboardingSlides() {
 }
 
 function completeOnboarding() {
-    localStorage.setItem("omni_onboarded", "true");
+    localStorage.setItem("frostflow_onboarded", "true");
     const overlay = document.getElementById("onboardingOverlay");
     overlay.style.opacity = "0";
     overlay.style.transition = "opacity 0.3s ease";
@@ -2674,7 +2674,7 @@ function analyzerDownloadResource(url) {
 
 // ── Theme Toggle ──
 function initTheme() {
-    const saved = localStorage.getItem('omni-theme') || 'dark';
+    const saved = localStorage.getItem('frostflow-theme') || 'dark';
     applyTheme(saved);
 }
 
@@ -2691,7 +2691,7 @@ function applyTheme(theme) {
     } else {
         html.classList.remove('dark');
     }
-    localStorage.setItem('omni-theme', theme);
+    localStorage.setItem('frostflow-theme', theme);
 
     // Update icon
     const icon = document.getElementById('themeIcon');
@@ -2710,7 +2710,7 @@ let perfModeActive = false;
 function togglePerfMode() {
     perfModeActive = !perfModeActive;
     document.body.classList.toggle('perf-mode', perfModeActive);
-    localStorage.setItem('omni-perf-mode', perfModeActive ? 'on' : 'off');
+    localStorage.setItem('frostflow-perf-mode', perfModeActive ? 'on' : 'off');
 
     const btn = document.getElementById('perfToggle');
     if (btn) {
@@ -2724,7 +2724,7 @@ function togglePerfMode() {
 }
 
 function initPerfMode() {
-    const saved = localStorage.getItem('omni-perf-mode');
+    const saved = localStorage.getItem('frostflow-perf-mode');
     if (saved === 'on') {
         perfModeActive = true;
         document.body.classList.add('perf-mode');

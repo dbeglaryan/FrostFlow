@@ -76,7 +76,7 @@ DEFAULT_CONFIG = {
     "webhook_url": "",  # POST JSON on download complete
 }
 
-CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".omni-downloader", "config.json")
+CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".frostflow", "config.json")
 
 
 class Config:

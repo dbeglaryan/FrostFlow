@@ -1,19 +1,19 @@
-"""OMNI Download Manager — CLI entry point.
+"""Frostflow Download Manager — CLI entry point.
 
 Usage:
-    python omni_dl.py download https://example.com/file.zip
-    python omni_dl.py batch urls.txt --parallel 5
-    python omni_dl.py scan https://example.com --filter images
-    python omni_dl.py crawl https://example.com --depth 3
-    python omni_dl.py playlist https://youtube.com/playlist?list=...
-    python omni_dl.py inspect https://example.com/file.zip
-    python omni_dl.py curl "curl -H 'Auth: token' https://example.com/file.zip"
-    python omni_dl.py queue list
-    python omni_dl.py history --last 20
-    python omni_dl.py server --port 8420
-    python omni_dl.py config get download_dir
-    python omni_dl.py config set max_connections_per_download 64
-    python omni_dl.py version
+    frostflow download https://example.com/file.zip
+    frostflow batch urls.txt --parallel 5
+    frostflow scan https://example.com --filter images
+    frostflow crawl https://example.com --depth 3
+    frostflow playlist https://youtube.com/playlist?list=...
+    frostflow inspect https://example.com/file.zip
+    frostflow curl "curl -H 'Auth: token' https://example.com/file.zip"
+    frostflow queue list
+    frostflow history --last 20
+    frostflow server --port 8420
+    frostflow config get download_dir
+    frostflow config set max_connections_per_download 64
+    frostflow version
 """
 
 import sys

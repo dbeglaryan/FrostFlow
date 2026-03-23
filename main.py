@@ -20,7 +20,7 @@ logging.basicConfig(
     format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
     datefmt="%H:%M:%S",
 )
-log = logging.getLogger("omni.main")
+log = logging.getLogger("frostflow.main")
 
 # ── Globals ──
 eel.init("web")
@@ -1235,11 +1235,11 @@ def export_history(format_type="csv"):
 
     try:
         if format_type == "json":
-            filepath = os.path.join(dest_dir, "omni_history.json")
+            filepath = os.path.join(dest_dir, "frostflow_history.json")
             with open(filepath, "w", encoding="utf-8") as f:
                 json.dump(history, f, indent=2, default=str)
         else:
-            filepath = os.path.join(dest_dir, "omni_history.csv")
+            filepath = os.path.join(dest_dir, "frostflow_history.csv")
             with open(filepath, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
                 writer.writerow(["URL", "Filename", "Size (bytes)", "Duration (s)", "Avg Speed (B/s)", "Completed At"])
@@ -2313,7 +2313,7 @@ def get_download_stats():
 
 def start_gui():
     log.info("=" * 50)
-    log.info("  OMNI — Universal Download Engine v2.0")
+    log.info("  Frostflow — Universal Download Engine v3.0")
     log.info("=" * 50)
     try:
         eel.start("index.html", size=(1200, 800), mode="chrome", port=0)

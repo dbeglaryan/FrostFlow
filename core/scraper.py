@@ -19,7 +19,7 @@ from bs4 import BeautifulSoup
 from .config import Config
 from .utils import format_size, sanitize_filename
 
-log = logging.getLogger("omni.scraper")
+log = logging.getLogger("frostflow.scraper")
 
 # ── File Category Detection ──
 

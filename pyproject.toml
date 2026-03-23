@@ -3,13 +3,13 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "omni-downloader"
+name = "frostflow"
 version = "3.0.0"
-description = "OMNI — Universal Download Engine. Download anything from anywhere at maximum speed."
+description = "Frostflow — Universal Download Engine. Download anything from anywhere at maximum speed."
 license = {text = "Proprietary"}
 requires-python = ">=3.9"
 authors = [
-    {name = "OMNI Team"}
+    {name = "CipherForces"}
 ]
 keywords = ["download", "manager", "video", "scraper", "parallel", "accelerator"]
 classifiers = [
@@ -39,11 +39,10 @@ compression = ["Pillow>=10.0.0"]
 full = ["Pillow>=10.0.0"]
 
 [project.scripts]
-omni = "omni_dl:main"
-omni-dl = "omni_dl:main"
+frostflow = "omni_dl:main"
 
 [project.gui-scripts]
-omni-gui = "main:start_gui"
+frostflow-gui = "main:start_gui"
 
 [tool.setuptools.packages.find]
 include = ["core*", "web*"]

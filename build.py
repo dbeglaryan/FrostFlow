@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build script for OMNI — packages the app into a standalone executable."""
+"""Build script for Frostflow — packages the app into a standalone executable."""
 import os
 import sys
 import subprocess
@@ -7,10 +7,10 @@ import shutil
 
 
 def build():
-    """Build OMNI into a standalone executable using PyInstaller."""
+    """Build Frostflow into a standalone executable using PyInstaller."""
     print("=" * 60)
-    print("  OMNI — Universal Download Engine")
-    print("  Build Script v2.0")
+    print("  Frostflow — Universal Download Engine")
+    print("  Build Script v3.0")
     print("=" * 60)
 
     # Check PyInstaller
@@ -34,7 +34,7 @@ def build():
     # Build command
     cmd = [
         sys.executable, "-m", "PyInstaller",
-        "--name=OMNI",
+        "--name=Frostflow",
         "--onedir",
         "--windowed",
         "--noconfirm",
@@ -68,7 +68,7 @@ def build():
 
     print("\n" + "=" * 60)
     print(f"  Build complete!")
-    print(f"  Output: {os.path.join(dist_dir, 'OMNI')}")
+    print(f"  Output: {os.path.join(dist_dir, 'Frostflow')}")
     print("=" * 60)
 
 

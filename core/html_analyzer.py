@@ -16,7 +16,7 @@ from urllib.parse import urljoin, urlparse, parse_qs
 
 from bs4 import BeautifulSoup, Comment
 
-log = logging.getLogger("omni.html_analyzer")
+log = logging.getLogger("frostflow.html_analyzer")
 
 # ── File extension sets ──────────────────────────────────────────────────────
 

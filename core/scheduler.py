@@ -1,4 +1,4 @@
-"""Download scheduler for Omni-Downloader.
+"""Download scheduler for Frostflow.
 
 Supports one-time and recurring scheduled downloads with persistent JSON
 storage and a background check thread. Uses the singleton pattern consistent
@@ -16,7 +16,7 @@ from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
 
-SCHEDULE_DIR = os.path.join(os.path.expanduser("~"), ".omni-downloader")
+SCHEDULE_DIR = os.path.join(os.path.expanduser("~"), ".frostflow")
 SCHEDULE_PATH = os.path.join(SCHEDULE_DIR, "schedule.json")
 
 # How often the background thread checks for due downloads (seconds)

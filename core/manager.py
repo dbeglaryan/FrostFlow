@@ -8,7 +8,7 @@ from .extractors import analyze_url, download_with_ytdlp, is_video_site
 from .state_manager import StateManager
 from .utils import get_category_folder, format_size
 
-log = logging.getLogger("omni.manager")
+log = logging.getLogger("frostflow.manager")
 
 
 class DownloadItem:

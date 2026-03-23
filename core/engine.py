@@ -14,7 +14,7 @@ from .config import Config
 from .state_manager import StateManager
 from .utils import extract_filename, format_speed, format_size, format_eta, generate_download_id
 
-log = logging.getLogger("omni.engine")
+log = logging.getLogger("frostflow.engine")
 
 # ── HTTP Status Classification ──
 

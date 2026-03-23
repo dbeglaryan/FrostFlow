@@ -27,12 +27,11 @@ class C:
 
 def print_banner():
     print(f"""
-{C.CYAN}{C.BOLD}   ____                  _
-  / __ \\____ ___  ____  (_)
- / / / / __ `__ \\/ __ \\/ /
-/ /_/ / / / / / / / / / /
-\\____/_/ /_/ /_/_/ /_/_/  {C.WHITE}Downloader Pro v2.0{C.RESET}
-{C.DIM}  Swarm Engine | Parallel Chunks | Auto Resume{C.RESET}
+{C.CYAN}{C.BOLD}  ___              _    __ _
+ / __| _ ___  ___ | |_ / _| |___ __ __
+| _| '_/ _ \\(_-<  |  _|  _| / _ \\ V  V /
+|_||_| \\___//__/   \\__|_| |_\\___/\\_/\\_/  {C.WHITE}v3.0{C.RESET}
+{C.DIM}  Universal Download Engine{C.RESET}
 """)
 
 
@@ -120,8 +119,8 @@ async def download_url(url, dest, connections, format_sel="best"):
 
 def main():
     parser = argparse.ArgumentParser(
-        prog="omni",
-        description="Omni-Downloader Pro — Blazing-fast parallel download engine",
+        prog="frostflow",
+        description="Frostflow — Blazing-fast parallel download engine",
     )
     subparsers = parser.add_subparsers(dest="command")
 

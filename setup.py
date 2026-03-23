@@ -9,14 +9,14 @@ with open("requirements.txt", encoding="utf-8") as f:
     ]
 
 setup(
-    name="omni-downloader",
+    name="frostflow",
     version="3.0.0",
-    description="The Universal Download Engine",
+    description="Frostflow — Universal Download Engine",
     long_description=long_description,
     long_description_content_type="text/markdown",
     author="CipherForces",
     author_email="contact@cipherforces.com",
-    url="https://github.com/cipherforces/omni-downloader",
+    url="https://github.com/dbeglaryan/frostflow",
     packages=find_packages(),
     include_package_data=True,
     package_data={
@@ -25,10 +25,10 @@ setup(
     install_requires=requirements,
     entry_points={
         "console_scripts": [
-            "omni-dl=omni_dl:main",
+            "frostflow=omni_dl:main",
         ],
         "gui_scripts": [
-            "omni-gui=main:start_gui",
+            "frostflow-gui=main:start_gui",
         ],
     },
     python_requires=">=3.10",

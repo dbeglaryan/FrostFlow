@@ -13,12 +13,12 @@ Only the latest 3.0.x release receives security updates. If you are running an o
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability in OMNI, please report it responsibly.
+If you discover a security vulnerability in Frostflow, please report it responsibly.
 
 ### How to Report
 
 - **Email**: Send a detailed report to **security@cipherforces.com**.
-- **GitHub Security Advisory**: Open a private security advisory at [github.com/cipherforces/omni-downloader/security/advisories/new](https://github.com/cipherforces/omni-downloader/security/advisories/new).
+- **GitHub Security Advisory**: Open a private security advisory at [github.com/dbeglaryan/frostflow/security/advisories/new](https://github.com/dbeglaryan/frostflow/security/advisories/new).
 
 **Do not open a public issue for security vulnerabilities.** Public disclosure before a fix is available puts all users at risk.
 
@@ -26,7 +26,7 @@ If you discover a security vulnerability in OMNI, please report it responsibly.
 
 - A clear description of the vulnerability and its potential impact.
 - Steps to reproduce, including any specific URLs, inputs, or configurations required.
-- Your OMNI version and operating system.
+- Your Frostflow version and operating system.
 - Any proof-of-concept code or screenshots, if applicable.
 
 ### Response Timeline
@@ -59,13 +59,13 @@ We will keep you informed throughout the process and credit you in the release n
 - UI rendering glitches
 - CLI flag not working as documented
 
-Regular bugs should be reported through the standard [issue tracker](https://github.com/cipherforces/omni-downloader/issues).
+Regular bugs should be reported through the standard [issue tracker](https://github.com/dbeglaryan/frostflow/issues).
 
 ---
 
 ## Security Best Practices for Users
 
-- Keep OMNI updated to the latest version.
+- Keep Frostflow updated to the latest version.
 - Review post-download hook commands before adding them to your configuration.
 - Use proxy settings and cookie files carefully -- avoid storing credentials in plain text where possible.
 - When using the REST API server, bind it to `localhost` only in untrusted network environments.

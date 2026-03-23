@@ -7,7 +7,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
-log = logging.getLogger("omni.extractors")
+log = logging.getLogger("frostflow.extractors")
 
 # Thread pool for running yt-dlp (it's synchronous internally)
 _executor = ThreadPoolExecutor(max_workers=3)

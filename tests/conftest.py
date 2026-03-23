@@ -1,4 +1,4 @@
-"""Shared fixtures for the OMNI test suite."""
+"""Shared fixtures for the Frostflow test suite."""
 
 import os
 import json

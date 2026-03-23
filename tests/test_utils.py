@@ -216,7 +216,7 @@ class TestSanitizeFilename:
 
     def test_empty_returns_fallback(self):
         result = sanitize_filename("")
-        assert result.startswith("omni_")
+        assert result.startswith("frostflow_")
 
     def test_truncates_long_names(self):
         long_name = "a" * 300 + ".txt"

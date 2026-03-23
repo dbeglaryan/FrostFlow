@@ -44,7 +44,7 @@ def sanitize_filename(name):
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
     name = name.strip(". ")
     if not name:
-        name = f"omni_{int(time.time())}"
+        name = f"frostflow_{int(time.time())}"
     if len(name) > 200:
         base, ext = os.path.splitext(name)
         name = base[:200 - len(ext)] + ext
@@ -77,7 +77,7 @@ def extract_filename(url, content_disposition=None):
         name = os.path.basename(path)
         if name and "." in name:
             return sanitize_filename(unquote(name))
-    return sanitize_filename(f"omni_{hashlib.md5(url.encode()).hexdigest()[:10]}")
+    return sanitize_filename(f"frostflow_{hashlib.md5(url.encode()).hexdigest()[:10]}")
 
 
 def get_category_folder(filename):

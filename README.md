@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="web/favicon.svg" alt="OMNI" width="80" height="80">
+  <img src="web/favicon.svg" alt="Frostflow" width="80" height="80">
 </p>
 
-<h1 align="center">OMNI</h1>
+<h1 align="center">Frostflow</h1>
 <p align="center"><strong>The Universal Download Engine</strong></p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="OMNI Screenshot" width="900">
+  <img src="docs/screenshot.png" alt="Frostflow Screenshot" width="900">
 </p>
 
 ---
@@ -76,7 +76,7 @@
 
 - **REST API** -- JSON-based HTTP API with endpoints for download, batch, scan, crawl, status, and cancellation
 - **Professional CLI** -- rich progress bars, colored output, JSON mode (`--json`), quiet mode (`--quiet`)
-- **cURL import** -- paste a cURL command and OMNI parses headers, method, and URL automatically
+- **cURL import** -- paste a cURL command and Frostflow parses headers, method, and URL automatically
 - **Request inspector** -- probe any URL to see headers, size, range support, content type, and redirect chain
 - **Batch downloads** -- download from a text file of URLs with configurable parallelism
 - **Post-download hooks** -- run shell commands on completed files with pattern matching (`*.mp4`, `*.zip`, etc.)
@@ -118,8 +118,8 @@
 ### From Source
 
 ```bash
-git clone https://github.com/cipherforces/omni-downloader.git
-cd omni-downloader
+git clone https://github.com/dbeglaryan/frostflow.git
+cd frostflow
 pip install -r requirements.txt
 python main.py
 ```
@@ -128,8 +128,8 @@ python main.py
 
 ```bash
 pip install .
-omni-gui        # launch the GUI
-omni-dl version # verify CLI
+frostflow-gui        # launch the GUI
+frostflow version    # verify CLI
 ```
 
 The GUI opens in a browser window. Paste a URL and press Enter to start downloading.
@@ -137,8 +137,8 @@ The GUI opens in a browser window. Paste a URL and press Enter to start download
 ### Docker (CLI Only)
 
 ```bash
-docker build -t omni .
-docker run --rm -v ~/Downloads:/downloads omni download https://example.com/file.zip -o /downloads
+docker build -t frostflow .
+docker run --rm -v ~/Downloads:/downloads frostflow download https://example.com/file.zip -o /downloads
 ```
 
 ### Launch the CLI
@@ -151,48 +151,48 @@ python omni_dl.py download https://example.com/file.zip
 
 ## CLI Usage
 
-OMNI ships with a full-featured CLI powered by rich progress bars and structured output.
+Frostflow ships with a full-featured CLI powered by rich progress bars and structured output.
 
 ```bash
 # Download a file with 16 connections
-omni-dl download https://example.com/file.zip --connections 16
+frostflow download https://example.com/file.zip --connections 16
 
 # Download a video in 1080p
-omni-dl download https://youtube.com/watch?v=... --format "bestvideo[height<=1080]+bestaudio"
+frostflow download https://youtube.com/watch?v=... --format "bestvideo[height<=1080]+bestaudio"
 
 # Scan a webpage for all downloadable resources
-omni-dl scan https://example.com --filter images
+frostflow scan https://example.com --filter images
 
 # Crawl a website and list all pages
-omni-dl crawl https://example.com --depth 3
+frostflow crawl https://example.com --depth 3
 
 # Download an entire YouTube playlist
-omni-dl playlist https://youtube.com/playlist?list=... --quality 1080
+frostflow playlist https://youtube.com/playlist?list=... --quality 1080
 
 # Inspect a URL (headers, size, range support)
-omni-dl inspect https://example.com/file.zip
+frostflow inspect https://example.com/file.zip
 
 # Import a cURL command
-omni-dl curl "curl -H 'Authorization: Bearer xxx' https://api.example.com/file.bin"
+frostflow curl "curl -H 'Authorization: Bearer xxx' https://api.example.com/file.bin"
 
 # Batch download from a file of URLs
-omni-dl batch urls.txt --parallel 5
+frostflow batch urls.txt --parallel 5
 
 # Start the REST API server
-omni-dl server --port 8420
+frostflow server --port 8420
 
 # View download history
-omni-dl history --last 20
+frostflow history --last 20
 
 # Export history to CSV
-omni-dl history --export history.csv
+frostflow history --export history.csv
 
 # Manage configuration
-omni-dl config get download_dir
-omni-dl config set max_connections_per_download 64
+frostflow config get download_dir
+frostflow config set max_connections_per_download 64
 
 # Show version and system info
-omni-dl version
+frostflow version
 ```
 
 ### CLI Flags
@@ -215,7 +215,7 @@ omni-dl version
 Start the API server:
 
 ```bash
-omni-dl server --port 8420
+frostflow server --port 8420
 ```
 
 ### Endpoints
@@ -262,7 +262,7 @@ curl http://localhost:8420/api/status
 
 ## Configuration
 
-Configuration is stored at `~/.omni-downloader/config.json`. Download history and state are stored in an SQLite database at `~/.omni-downloader/omni_state.db`.
+Configuration is stored at `~/.frostflow/config.json`. Download history and state are stored in an SQLite database at `~/.frostflow/frostflow_state.db`.
 
 ### Key Options
 
@@ -287,9 +287,9 @@ Configuration is stored at `~/.omni-downloader/config.json`. Download history an
 Edit via CLI:
 
 ```bash
-omni-dl config set bandwidth_limit 10485760   # 10 MB/s limit
-omni-dl config set max_connections_per_download 64
-omni-dl config set auto_compress true
+frostflow config set bandwidth_limit 10485760   # 10 MB/s limit
+frostflow config set max_connections_per_download 64
+frostflow config set auto_compress true
 ```
 
 ---
@@ -325,8 +325,8 @@ Contributions are welcome. Please follow these guidelines:
 ### Development Setup
 
 ```bash
-git clone https://github.com/cipherforces/omni-downloader.git
-cd omni-downloader
+git clone https://github.com/dbeglaryan/frostflow.git
+cd frostflow
 pip install -e .
 python main.py
 ```
