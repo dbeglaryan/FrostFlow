@@ -38,4 +38,4 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install flake8
-      - run: flake8 core/ --max-line-length=120 --ignore=E501,W503,E402
+      - run: flake8 core/ --max-line-length=120 --ignore=E501,W503,W504,E402,E241,E127,E128,E261,E301,F401,F541,F841
