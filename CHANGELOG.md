@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- An unfinished download ends in `.frostflow.part`. It gets its real name only when it is complete
+- Progress is saved only for bytes that are on disk, so a crash or a killed app cannot leave a damaged file that looks complete
+- Resume never joins two versions of a file. A server that sends no ETag and no Last-Modified date starts over
+- Downloads with the same name never overwrite each other, also when they run at the same time
+- Cancel deletes the unfinished file and is no longer reported as completed
+- A sign-in or error page is no longer saved as the file. Use "Save anyway" or `--allow-web-page` to keep it
+- A link works again after its retries ran out
+- Large files on a slow disk no longer fill the memory
+
+Unfinished files from 3.0.0 cannot be continued safely. They stay where they are, and the download starts over under a new name.
+
 ## 3.0.0 (2026-03-23)
 
 Initial public release.

@@ -46,12 +46,15 @@
 - **AIMD buffer sizing** -- adaptive buffer that ramps aggressively on fast links (up to 16 MB)
 - **Write-ahead buffer** -- 128 MB memory pool with 500 ms flush intervals for smooth disk I/O
 - **Pause, resume, and auto-retry** -- survives network interruptions with exponential backoff (up to 5 retries)
+- **Honest files** -- an unfinished file ends in `.frostflow.part` and gets its real name only when every byte is on disk. An existing file is never replaced
 - **Bandwidth limiting** -- global rate limiter with per-schedule overrides
 - **Connection scaling** -- automatically adjusts active connections based on server behavior
 - **SHA-256 hash verification** -- verify file integrity against expected checksums
 - **Proxy support** -- HTTP and SOCKS5 proxies
 - **Custom headers and cookies** -- per-request headers, Netscape cookie files, or auto-extracted browser cookies
 - **SSL certificate control** -- toggle verification for self-signed certificates
+
+Pause keeps the `.frostflow.part` file and Cancel deletes it. Resume continues only when the server proves that the file is still the same one, with an ETag or a Last-Modified date. Otherwise the download starts over. If a site sends a web page in place of a file, for example a sign-in page, the download stops with a message. Use "Save anyway" in the window or `--allow-web-page` on the command line to keep the page.
 
 ### Video and Media
 

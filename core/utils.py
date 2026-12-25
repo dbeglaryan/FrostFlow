@@ -1,9 +1,16 @@
+import errno
+import logging
 import os
 import re
 import hashlib
+import itertools
+import secrets
+import shutil
 import time
 from urllib.parse import urlparse, unquote
 from .config import Config
+
+log = logging.getLogger("frostflow.utils")
 
 
 def format_size(bytes_val):
@@ -78,6 +85,95 @@ def extract_filename(url, content_disposition=None):
         if name and "." in name:
             return sanitize_filename(unquote(name))
     return sanitize_filename(f"frostflow_{hashlib.md5(url.encode()).hexdigest()[:10]}")
+
+
+PART_SUFFIX = ".frostflow.part"
+
+
+def numbered_names(filename):
+    """Yield 'a.zip', 'a (1).zip', 'a (2).zip', ..."""
+    base, ext = os.path.splitext(filename)
+    yield filename
+    for n in itertools.count(1):
+        yield f"{base} ({n}){ext}"
+
+
+def reserve_part_file(folder, filename):
+    """Create an empty part file for the first free name. Returns (final_path, part_path).
+
+    The part file is created with O_EXCL, so two downloads (threads or processes)
+    can never be given the same name.
+    """
+    os.makedirs(folder or ".", exist_ok=True)
+    for name in numbered_names(filename):
+        final = os.path.join(folder, name)
+        if os.path.lexists(final):
+            continue
+        try:
+            fd = os.open(final + PART_SUFFIX, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        return final, final + PART_SUFFIX
+
+
+def _rename_new(src, dst):
+    """Rename src to dst. Raises FileExistsError and changes nothing if dst exists."""
+    if os.name == "nt":
+        os.rename(src, dst)  # on Windows this never replaces a file
+    else:
+        os.close(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))  # claim the name
+        try:
+            os.replace(src, dst)
+        except OSError:
+            os.unlink(dst)
+            raise
+
+
+def move_no_replace(src, folder, filename):
+    """Move src into folder under filename, or 'name (1)' and so on. Returns the new path.
+
+    Never replaces an existing file, and never shows half a file under its real name.
+    Blocking: call it in a thread.
+    """
+    os.makedirs(folder or ".", exist_ok=True)
+    busy_until = time.time() + 5
+    for name in numbered_names(filename):
+        dst = os.path.join(folder, name)
+        while not os.path.lexists(dst):
+            try:
+                _rename_new(src, dst)
+                return dst
+            except FileExistsError:
+                break
+            except PermissionError:  # Windows: a virus scanner may hold a new file briefly
+                if os.name != "nt" or time.time() > busy_until:
+                    raise
+                time.sleep(0.2)
+            except OSError as e:
+                if e.errno != errno.EXDEV:
+                    raise
+                return _move_to_other_drive(src, folder, filename)
+
+
+def _move_to_other_drive(src, folder, filename):
+    """Copy under a temporary name first, then rename, then delete the source."""
+    tmp = os.path.join(folder, f".frostflow-{secrets.token_hex(8)}{PART_SUFFIX}")
+    try:
+        with open(src, "rb") as fin, open(tmp, "xb") as fout:
+            shutil.copyfileobj(fin, fout, 1 << 20)
+            fout.flush()
+            os.fsync(fout.fileno())
+        dst = move_no_replace(tmp, folder, filename)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    try:
+        os.unlink(src)
+    except OSError as e:
+        log.warning(f"Copied to {dst} but could not remove {src}: {e}")
+    return dst
 
 
 def get_category_folder(filename):

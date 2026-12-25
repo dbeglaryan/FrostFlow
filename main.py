@@ -8,7 +8,8 @@ import logging
 import traceback
 import time
 import threading
-from core.engine import SwarmEngine, DownloadError, PermanentDownloadError
+from core.engine import (SwarmEngine, DownloadError, PermanentDownloadError, WebPageError,
+                         discard_download)
 from core.config import Config
 from core.state_manager import StateManager
 from core.extractors import is_video_site
@@ -229,7 +230,7 @@ def set_subtitle_prefs(enabled, lang="en", auto_generated=True):
 
 
 @eel.expose
-def trigger_download(url, headers=None):
+def trigger_download(url, headers=None, allow_web_page=False):
     """User pasted URL(s) and clicked download — routes to the right handler."""
     url = _normalize_url(url)
     if not url:
@@ -266,7 +267,7 @@ def trigger_download(url, headers=None):
             dl_id = _make_dl_id(single_url)
             short_name = single_url.split("/")[-1].split("?")[0][:60] or single_url[:60]
             eel.add_download_card(dl_id, short_name, single_url, 0)()
-            eel.spawn(_run_swarm_download, single_url, dl_id, None, custom_headers)
+            eel.spawn(_run_swarm_download, single_url, dl_id, None, custom_headers, allow_web_page)
 
 
 @eel.expose
@@ -1254,7 +1255,7 @@ def _run_video_download(url, dl_id, format_id):
 
 # ── SwarmEngine Download ──
 
-def _run_swarm_download(direct_url, dl_id, filename, http_headers):
+def _run_swarm_download(direct_url, dl_id, filename, http_headers, allow_web_page=False):
     """Run SwarmEngine in a real thread, poll progress from eel-safe thread."""
     # Shared state between engine thread and eel thread
     progress_state = {
@@ -1278,10 +1279,11 @@ def _run_swarm_download(direct_url, dl_id, filename, http_headers):
         try:
             loop.run_until_complete(
                 _async_engine(direct_url, dl_id, filename, http_headers,
-                              progress_state, result)
+                              progress_state, result, allow_web_page)
             )
         except Exception as e:
             result["error"] = str(e)
+            result["web_page"] = isinstance(e, WebPageError)
             log.error(f"SwarmEngine thread error: {e}\n{traceback.format_exc()}")
         finally:
             done_event.set()
@@ -1303,6 +1305,10 @@ def _run_swarm_download(direct_url, dl_id, filename, http_headers):
     if result.get("paused"):
         # Engine was paused — UI already notified via download_paused callback
         log.info(f"Download paused: {dl_id}")
+    elif result.get("cancelled"):
+        log.info(f"Download cancelled: {dl_id}")
+    elif result.get("web_page"):  # retrying cannot help; the user may save it anyway
+        eel.download_error(dl_id, result["error"], "web_page")()
     elif result["error"]:
         # Auto-retry logic for swarm downloads
         if cfg.get("auto_retry"):
@@ -1322,12 +1328,14 @@ def _run_swarm_download(direct_url, dl_id, filename, http_headers):
                 try:
                     loop.run_until_complete(
                         _async_engine(direct_url, dl_id, filename, http_headers,
-                                      retry_progress, retry_result)
+                                      retry_progress, retry_result, allow_web_page)
                     )
                 except Exception as retry_err:
                     retry_result["error"] = str(retry_err)
                 finally:
                     loop.close()
+                if retry_result.get("paused") or retry_result.get("cancelled"):
+                    break
                 if not retry_result["error"]:
                     display_name = retry_result.get("filename", filename)
                     file_hash = retry_result.get("hash")
@@ -1347,12 +1355,12 @@ def _run_swarm_download(direct_url, dl_id, filename, http_headers):
         log.info(f"Completed: {display_name}")
 
         # Post-download hooks (non-blocking)
-        _hook_path = os.path.join(cfg.get("download_dir"), display_name) if display_name else ""
-        threading.Thread(target=_run_post_hooks, args=(_hook_path, url, file_hash), daemon=True).start()
+        threading.Thread(target=_run_post_hooks,
+                         args=(result["filepath"], direct_url, file_hash), daemon=True).start()
 
 
 async def _async_engine(url, dl_id, forced_filename, http_headers,
-                        progress_state, result):
+                        progress_state, result, allow_web_page=False):
     """Core async SwarmEngine download — writes progress to shared dict."""
     state = StateManager()
     await state.init_db()
@@ -1366,6 +1374,7 @@ async def _async_engine(url, dl_id, forced_filename, http_headers,
     if forced_filename:
         engine._forced_filename = forced_filename
     engine._extra_headers = http_headers or {}
+    engine.allow_web_page = allow_web_page
 
     def on_progress(data):
         # Write to shared dict — eel thread reads it
@@ -1375,29 +1384,25 @@ async def _async_engine(url, dl_id, forced_filename, http_headers,
     try:
         await engine.execute(progress_callback=on_progress)
     finally:
-        _active_engines.pop(dl_id, None)
+        if _active_engines.get(dl_id, {}).get("engine") is engine:  # not a newer run of this card
+            _active_engines.pop(dl_id, None)
 
     # If paused, signal so _run_swarm_download doesn't fire download_completed
-    if getattr(engine, "_paused", False):
-        result["paused"] = True
+    if engine.status != "completed":
+        result[engine.status] = True  # "paused" or "cancelled"
         return
 
-    result["filename"] = engine.filename or forced_filename
-    result["hash"] = getattr(engine, "file_hash", None)
-
     # Auto-categorize
-    if cfg.get("auto_categorize") and engine.filename:
-        cat = get_category_folder(engine.filename)
-        if cat:
-            dest = cfg.get("download_dir")
-            cat_path = os.path.join(dest, cat)
-            os.makedirs(cat_path, exist_ok=True)
-            new_path = os.path.join(cat_path, engine.filename)
-            if engine.filepath != new_path and os.path.exists(engine.filepath):
-                try:
-                    os.rename(engine.filepath, new_path)
-                except OSError:
-                    pass
+    cat = get_category_folder(engine.filename)
+    if cat:
+        try:
+            await engine.move_to(os.path.join(cfg.get("download_dir"), cat))
+        except OSError as e:
+            log.warning(f"Could not move {engine.filepath} into {cat}: {e}")
+
+    result["filename"] = engine.filename
+    result["filepath"] = engine.filepath
+    result["hash"] = engine.file_hash
 
 
 # ── Direct File Download (non-video URLs) ──
@@ -1447,21 +1452,20 @@ def resume_download(download_id):
 def cancel_download(download_id):
     """Cancel an active download and clean up."""
     entry = _active_engines.pop(download_id, None)
-    if entry:
-        if entry.get("type") == "swarm" and entry.get("engine"):
-            entry["engine"].cancel()
-        elif entry.get("type") == "ytdlp" and entry.get("cancel_event"):
+    if entry and entry.get("type") == "swarm" and entry.get("engine"):
+        entry["engine"].cancel()  # it deletes its part file and row after closing the file
+    else:
+        if entry and entry.get("type") == "ytdlp" and entry.get("cancel_event"):
             entry["cancel_event"].set()
-
-    # Clean up database state
-    try:
+        # Not running (paused, failed or interrupted): clean up here
         loop = asyncio.new_event_loop()
-        state = StateManager()
-        loop.run_until_complete(state.init_db())
-        loop.run_until_complete(state.delete_download(download_id))
-        loop.close()
-    except Exception as e:
-        log.warning(f"Failed to clean up download state: {e}")
+        try:
+            loop.run_until_complete(StateManager().init_db())
+            loop.run_until_complete(discard_download(download_id))
+        except Exception as e:
+            log.warning(f"Failed to clean up download state: {e}")
+        finally:
+            loop.close()
 
     log.info(f"Cancelled download: {download_id}")
 
@@ -1794,6 +1798,8 @@ def _run_organized_download(url, dl_id, filename, dest_folder):
 
     if result.get("paused"):
         log.info(f"Download paused: {dl_id}")
+    elif result.get("cancelled"):
+        log.info(f"Download cancelled: {dl_id}")
     elif result["error"]:
         eel.download_error(dl_id, result["error"])()
     else:
@@ -1802,8 +1808,8 @@ def _run_organized_download(url, dl_id, filename, dest_folder):
         eel.download_completed(dl_id, display_name, file_hash)()
 
         # Post-download hooks (non-blocking)
-        _hook_path = os.path.join(dest_folder, display_name) if display_name else ""
-        threading.Thread(target=_run_post_hooks, args=(_hook_path, url, file_hash), daemon=True).start()
+        threading.Thread(target=_run_post_hooks,
+                         args=(result["filepath"], url, file_hash), daemon=True).start()
 
 
 async def _async_organized_engine(url, dl_id, forced_filename, dest_folder,
@@ -1825,14 +1831,16 @@ async def _async_organized_engine(url, dl_id, forced_filename, dest_folder,
     try:
         await engine.execute(progress_callback=on_progress)
     finally:
-        _active_engines.pop(dl_id, None)
+        if _active_engines.get(dl_id, {}).get("engine") is engine:  # not a newer run of this card
+            _active_engines.pop(dl_id, None)
 
-    if getattr(engine, "_paused", False):
-        result["paused"] = True
+    if engine.status != "completed":
+        result[engine.status] = True  # "paused" or "cancelled"
         return
 
-    result["filename"] = engine.filename or forced_filename
-    result["hash"] = getattr(engine, "file_hash", None)
+    result["filename"] = engine.filename
+    result["filepath"] = engine.filepath
+    result["hash"] = engine.file_hash
 
 
 # ── Compression ──

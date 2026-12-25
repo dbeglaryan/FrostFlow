@@ -375,7 +375,7 @@ function download_completed(downloadId, filename, hash) {
 }
 
 eel.expose(download_error);
-function download_error(downloadId, errorMsg) {
+function download_error(downloadId, errorMsg, kind) {
     const dot = document.getElementById(`dot-${downloadId}`);
     if (dot) dot.className = "status-dot error flex-shrink-0";
 
@@ -400,7 +400,10 @@ function download_error(downloadId, errorMsg) {
     if (actionsEl) {
         const dl = downloads.get(downloadId);
         const dlUrl = dl ? dl.url : "";
-        actionsEl.innerHTML = `
+        const saveAnyway = kind === "web_page"
+            ? `<button onclick="event.stopPropagation();retryDownload('${downloadId}', true)" class="retry-btn" title="Save the web page the site sent">Save anyway</button>`
+            : "";
+        actionsEl.innerHTML = `${saveAnyway}
             <button onclick="event.stopPropagation();retryDownload('${downloadId}')" class="retry-btn" title="Retry download">
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
                 Retry
@@ -846,14 +849,14 @@ function cancelDownload(id) {
     }
 }
 
-function retryDownload(downloadId) {
+function retryDownload(downloadId, allowWebPage = false) {
     const dl = downloads.get(downloadId);
     if (dl && dl.url) {
         // Remove old card
         const card = document.getElementById(`dl-${downloadId}`);
         if (card) card.remove();
         downloads.delete(downloadId);
-        eel.trigger_download(dl.url);
+        eel.trigger_download(dl.url, null, allowWebPage);
         showToast("Retrying download...", "info");
     }
 }

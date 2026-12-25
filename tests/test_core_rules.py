@@ -42,9 +42,8 @@ async def test_state_rows():
     state = StateManager()
     await state.init_db()
     await state.create_download("d", "http://127.0.0.1/a", "a", "/a", 10)
-    await state.create_chunks("d", [(0, 0, 4), (1, 5, 9)])
-    await state.update_chunk_status("d", 0, "completed")
-    assert [c["chunk_index"] for c in await state.get_incomplete_chunks("d")] == [1]
+    await state.save_progress("d", [(0, 0, 4, 5, "completed", 0, None), (1, 5, 9, 2, "paused", 0, None)])
+    assert [c["downloaded_bytes"] for c in await state.get_chunks("d")] == [5, 2]
     await state.delete_download("d")
     assert await state.get_chunks("d") == []
 

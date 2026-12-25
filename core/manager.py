@@ -61,7 +61,7 @@ class DownloadManager:
         self._running = False
         for item in self._active.values():
             if item.engine:
-                item.engine.cancel()
+                item.engine.pause()
         if self._worker_task:
             self._worker_task.cancel()
             try:
@@ -160,21 +160,18 @@ class DownloadManager:
 
         try:
             await engine.execute(progress_callback=on_progress)
-            item.status = "completed"
+            item.status = engine.status
+            if engine.status != "completed":  # paused or cancelled
+                return
 
             # Move to category folder if enabled
-            if cfg.get("auto_categorize") and engine.filename:
-                cat_folder = get_category_folder(engine.filename)
-                if cat_folder:
-                    cat_path = os.path.join(dest, cat_folder)
-                    os.makedirs(cat_path, exist_ok=True)
-                    new_path = os.path.join(cat_path, engine.filename)
-                    if engine.filepath != new_path and os.path.exists(engine.filepath):
-                        try:
-                            os.rename(engine.filepath, new_path)
-                            log.info(f"Categorized: {engine.filename} -> {cat_folder}/")
-                        except OSError:
-                            pass
+            cat_folder = get_category_folder(engine.filename)
+            if cat_folder:
+                try:
+                    await engine.move_to(os.path.join(dest, cat_folder))
+                    log.info(f"Categorized: {engine.filename} -> {cat_folder}/")
+                except OSError as e:
+                    log.warning(f"Could not move {engine.filepath} into {cat_folder}: {e}")
 
             if self._progress_callback:
                 self._progress_callback({
@@ -238,7 +235,7 @@ class DownloadManager:
     async def pause_download(self, download_id):
         item = self._active.get(download_id)
         if item and item.engine:
-            item.engine.cancel()
+            item.engine.pause()
             item.status = "paused"
             return True
         return False
@@ -253,9 +250,8 @@ class DownloadManager:
     async def cancel_download(self, download_id):
         item = self._active.get(download_id)
         if item and item.engine:
-            item.engine.cancel()
+            item.engine.cancel()  # the engine deletes its part file and row when it stops
             item.status = "cancelled"
-            await self.state.update_download_status(download_id, "cancelled")
             self._active.pop(download_id, None)
             return True
         return False

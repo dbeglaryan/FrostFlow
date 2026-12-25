@@ -101,6 +101,7 @@ class StateManager:
                               last_modified=None):
         now = time.time()
         async with _open_db() as db:
+            await db.execute("DELETE FROM chunks WHERE download_id = ?", (download_id,))
             await db.execute("""
                 INSERT OR REPLACE INTO downloads
                 (id, url, filename, filepath, file_size, status, connections,
@@ -132,6 +133,39 @@ class StateManager:
                     WHERE id = ?
                 """, (status, error_message, now, download_id))
             await db.commit()
+
+    async def finish_download(self, download_id, filename, filepath, file_size, checksum=None):
+        """Mark a download completed and point it at the finished file."""
+        now = time.time()
+        async with _open_db() as db:
+            await db.execute("""
+                UPDATE downloads SET status = 'completed', filename = ?, filepath = ?,
+                file_size = ?, downloaded_bytes = ?, checksum = ?, checksum_algo = ?,
+                completed_at = ?, updated_at = ?, error_message = NULL WHERE id = ?
+            """, (filename, filepath, file_size, file_size, checksum,
+                  "sha256" if checksum else None, now, now, download_id))
+            await db.execute("DELETE FROM chunks WHERE download_id = ?", (download_id,))
+            await db.commit()
+
+    async def update_filepath(self, download_id, filename, filepath):
+        """Record where a finished file was moved to."""
+        async with _open_db() as db:
+            await db.execute(
+                "UPDATE downloads SET filename = ?, filepath = ?, updated_at = ? WHERE id = ?",
+                (filename, filepath, time.time(), download_id))
+            await db.commit()
+
+    async def change_id(self, old_id, new_id):
+        """Give an unfinished download the id its new caller knows. False if new_id is taken."""
+        async with _open_db() as db:
+            cur = await db.execute(
+                "UPDATE OR IGNORE downloads SET id = ? WHERE id = ?", (new_id, old_id))
+            if cur.rowcount == 0:
+                return False
+            await db.execute(
+                "UPDATE chunks SET download_id = ? WHERE download_id = ?", (new_id, old_id))
+            await db.commit()
+            return True
 
     async def get_download(self, download_id):
         async with _open_db() as db:
@@ -172,40 +206,29 @@ class StateManager:
 
     # ── Chunk CRUD ──
 
-    async def create_chunks(self, download_id, chunks):
-        """chunks: list of (chunk_index, start_byte, end_byte)"""
+    async def save_progress(self, download_id, chunks):
+        """Save the whole chunk layout and how much of each chunk is on disk, in one transaction.
+
+        chunks: list of (chunk_index, start_byte, end_byte, bytes_on_disk, status, retries, error)
+        """
         now = time.time()
         async with _open_db() as db:
+            cur = await db.execute(
+                "UPDATE downloads SET downloaded_bytes = ?, updated_at = ? WHERE id = ?",
+                (sum(c[3] for c in chunks), now, download_id))
+            if cur.rowcount == 0:
+                return  # the row was deleted (cancelled); do not leave orphan chunks
             await db.executemany("""
-                INSERT OR REPLACE INTO chunks
-                (download_id, chunk_index, start_byte, end_byte, downloaded_bytes, status, updated_at)
-                VALUES (?, ?, ?, ?, 0, 'pending', ?)
-            """, [(download_id, idx, start, end, now) for idx, start, end in chunks])
-            await db.commit()
-
-    async def update_chunk_progress(self, download_id, chunk_index, downloaded_bytes, avg_speed=0):
-        async with _open_db() as db:
-            await db.execute("""
-                UPDATE chunks SET downloaded_bytes = ?, avg_speed = ?,
-                status = 'downloading', updated_at = ?
-                WHERE download_id = ? AND chunk_index = ?
-            """, (downloaded_bytes, avg_speed, time.time(), download_id, chunk_index))
-            await db.commit()
-
-    async def update_chunk_status(self, download_id, chunk_index, status, error=None):
-        async with _open_db() as db:
-            await db.execute("""
-                UPDATE chunks SET status = ?, last_error = ?, updated_at = ?
-                WHERE download_id = ? AND chunk_index = ?
-            """, (status, error, time.time(), download_id, chunk_index))
-            await db.commit()
-
-    async def increment_chunk_retry(self, download_id, chunk_index):
-        async with _open_db() as db:
-            await db.execute("""
-                UPDATE chunks SET retries = retries + 1, updated_at = ?
-                WHERE download_id = ? AND chunk_index = ?
-            """, (time.time(), download_id, chunk_index))
+                INSERT INTO chunks
+                (download_id, chunk_index, start_byte, end_byte, downloaded_bytes,
+                 status, retries, last_error, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(download_id, chunk_index) DO UPDATE SET
+                    start_byte = excluded.start_byte, end_byte = excluded.end_byte,
+                    downloaded_bytes = excluded.downloaded_bytes, status = excluded.status,
+                    retries = excluded.retries, last_error = excluded.last_error,
+                    updated_at = excluded.updated_at
+            """, [(download_id, *c, now) for c in chunks])
             await db.commit()
 
     async def get_chunks(self, download_id):
@@ -213,16 +236,6 @@ class StateManager:
             db.row_factory = aiosqlite.Row
             async with db.execute("""
                 SELECT * FROM chunks WHERE download_id = ?
-                ORDER BY chunk_index
-            """, (download_id,)) as cursor:
-                rows = await cursor.fetchall()
-                return [dict(r) for r in rows]
-
-    async def get_incomplete_chunks(self, download_id):
-        async with _open_db() as db:
-            db.row_factory = aiosqlite.Row
-            async with db.execute("""
-                SELECT * FROM chunks WHERE download_id = ? AND status != 'completed'
                 ORDER BY chunk_index
             """, (download_id,)) as cursor:
                 rows = await cursor.fetchall()

@@ -1,3 +1,4 @@
+import os
 import time
 import asyncio
 import threading
@@ -167,102 +168,121 @@ class ConnectionScaler:
 
 
 class WriteAheadBuffer:
-    """Lock-free write-ahead buffer that decouples network reads from disk writes.
+    """Bounded queue between the network and the disk.
 
-    Uses deque's GIL-atomic append (no async lock needed for writes).
-    Network coroutines dump data instantly. A background flusher batches
-    writes to disk asynchronously with sequential I/O optimization.
+    Chunk workers queue (offset, data). One background task writes batches to the
+    file in a thread. Two promises the engine relies on:
+    - owner.committed grows only after the bytes were written to the file.
+    - at most max_buffer_bytes are held in memory; write() waits when it is full.
+    """
 
-    This is the same technique used by IDM and aria2c for max throughput."""
+    BATCH_BYTES = 16777216  # write at most this much before counting it and making room
 
-    def __init__(self, filepath, file_size, max_buffer_bytes=134217728,
-                 flush_interval=0.5):
+    def __init__(self, filepath, max_buffer_bytes=134217728, flush_interval=0.5):
         self._filepath = filepath
-        self._file_size = file_size
-        self._max_buffer = max_buffer_bytes
+        self._max_buffer = max(max_buffer_bytes, 1)  # 0 would make write() wait for ever
         self._flush_interval = flush_interval
-
-        # Pending writes: deque of (offset, data) tuples
-        # deque.append() is GIL-atomic — no lock needed for producers
-        self._pending = deque()
-        self._pending_bytes = 0
-        self._flush_event = asyncio.Event()
+        self._pending = deque()  # (offset, data, owner)
+        self._held = 0  # bytes queued plus bytes in the batch being written
+        self._wake = asyncio.Event()  # tells the flusher to stop waiting
+        self._room = asyncio.Event()  # tells writers a batch is done, or that writing failed
         self._done = False
-        self._total_written = 0
         self._flusher_task = None
-        # Keep file handle open to avoid open/close overhead per flush
         self._file = None
+        self._file_lock = threading.Lock()  # batches, fsync and close run in threads
+        self.error = None  # first disk error; writing stops for good after it
 
     async def start(self):
-        """Start the background flusher."""
+        """Open the file and start the background flusher."""
         self._file = open(self._filepath, "r+b")
         self._flusher_task = asyncio.create_task(self._flusher_loop())
 
-    async def write(self, offset: int, data: bytes):
-        """Queue a write. Lock-free — returns immediately."""
-        self._pending.append((offset, data))
-        self._pending_bytes += len(data)  # atomic under GIL
-
-        # If buffer is getting full, signal immediate flush
-        if self._pending_bytes >= self._max_buffer * 0.8:
-            self._flush_event.set()
+    async def write(self, offset: int, data: bytes, owner):
+        """Queue a write. Waits while the buffer is full. Raises the disk error if writing failed."""
+        while self._held >= self._max_buffer and self.error is None:
+            self._room.clear()
+            await self._room.wait()
+        if self.error is not None:
+            raise self.error
+        self._pending.append((offset, data, owner))
+        self._held += len(data)
+        if self._held >= min(self.BATCH_BYTES, self._max_buffer):
+            self._wake.set()
 
     async def _flusher_loop(self):
-        """Background loop that flushes pending writes to disk."""
-        loop = asyncio.get_event_loop()
-        while not self._done or self._pending_bytes > 0:
-            try:
-                await asyncio.wait_for(
-                    self._flush_event.wait(),
-                    timeout=self._flush_interval
-                )
-            except asyncio.TimeoutError:
-                pass
-            self._flush_event.clear()
+        loop = asyncio.get_running_loop()
+        try:
+            while not self._done or self._pending:
+                if not self._done and self._held < self.BATCH_BYTES:
+                    try:
+                        await asyncio.wait_for(self._wake.wait(), timeout=self._flush_interval)
+                    except asyncio.TimeoutError:
+                        pass
+                self._wake.clear()
 
-            if not self._pending:
-                continue
-
-            # Drain the deque — atomic popleft, no lock needed
-            batch = []
-            batch_bytes = 0
-            while self._pending:
-                try:
+                batch, batch_bytes = [], 0
+                while self._pending and batch_bytes < self.BATCH_BYTES:
                     item = self._pending.popleft()
                     batch.append(item)
                     batch_bytes += len(item[1])
-                except IndexError:
-                    break
-            self._pending_bytes -= batch_bytes
+                if not batch:
+                    continue
 
-            if not batch:
-                continue
-
-            # Sort by offset for sequential write pattern (disk elevator optimization)
-            batch.sort(key=lambda x: x[0])
-
-            # Write to disk in thread pool
-            await loop.run_in_executor(None, self._write_batch, batch)
-            self._total_written += batch_bytes
+                await loop.run_in_executor(None, self._write_batch, batch)
+                for _, data, owner in batch:
+                    owner.committed += len(data)
+                self._held -= batch_bytes
+                self._room.set()
+        except Exception as e:
+            self.error = e
+            self._room.set()  # wake every waiting writer so it can raise
 
     def _write_batch(self, batch):
-        """Write a batch of (offset, data) to the file. Runs in thread pool."""
-        f = self._file
-        for offset, data in batch:
-            f.seek(offset)
-            f.write(data)
-        f.flush()  # ensure data hits OS buffer cache
+        batch = sorted(batch, key=lambda x: x[0])  # sequential order for spinning disks
+        with self._file_lock:
+            for offset, data, _ in batch:
+                self._file.seek(offset)
+                self._file.write(data)
+            self._file.flush()  # out of Python, into the OS cache
 
-    async def flush_and_close(self):
-        """Flush remaining data and stop the flusher."""
+    def _fsync(self):
+        with self._file_lock:
+            if self._file:
+                os.fsync(self._file.fileno())
+
+    async def sync(self):
+        """Force everything written so far onto the disk, so it survives a power cut.
+
+        A failed fsync is final: Linux reports lost pages once, and the next fsync succeeds.
+        """
+        if self.error is not None:
+            raise self.error
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, self._fsync)
+        except OSError as e:
+            self.error = e
+            self._room.set()
+            raise
+
+    async def close(self):
+        """Write what is queued, sync and close. Never raises: check .error afterwards."""
         self._done = True
-        self._flush_event.set()
+        self._wake.set()
         if self._flusher_task:
             await self._flusher_task
         if self._file:
-            self._file.close()
-            self._file = None
+            try:
+                if self.error is None:
+                    await self.sync()
+            except OSError as e:
+                self.error = e
+            with self._file_lock:
+                f, self._file = self._file, None
+                try:
+                    f.close()
+                except OSError as e:
+                    self.error = self.error or e
 
     @property
     def buffered_bytes(self):
-        return self._pending_bytes
+        return self._held

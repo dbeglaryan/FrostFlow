@@ -191,6 +191,7 @@ def _cli_download(args) -> int:
         )
         if args.filename:
             engine._forced_filename = args.filename
+        engine.allow_web_page = getattr(args, "allow_web_page", False)
 
         if is_json:
             print(json.dumps({
@@ -1543,6 +1544,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     dl.add_argument("--connections", "-c", type=int, help="Max connections (default: 32)")
     dl.add_argument("--output", "-o", help="Output directory")
     dl.add_argument("--filename", "-f", help="Custom output filename")
+    dl.add_argument("--allow-web-page", action="store_true", help="Save the reply even if the site sends a web page in place of the file")
     dl.add_argument("--headers", "-H", action="append", metavar="KEY:VALUE", help="Custom headers (repeatable)")
     dl.add_argument("--json", action="store_true", help="Output progress as JSON lines")
     dl.add_argument("--quiet", "-q", action="store_true", help="Suppress all output except errors")

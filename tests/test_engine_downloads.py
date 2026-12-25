@@ -126,19 +126,18 @@ async def test_gives_up_after_max_retries(faults, settings):
 def half_done(url, path, body, etag='"v1"', last_modified="Tue, 01 Dec 2026 00:00:00 GMT"):
     """The state a stopped download leaves: two chunks, half of each on disk."""
     size, half, quarter = len(body), len(body) // 2, len(body) // 4
-    with open(path, "wb") as f:
+    part = f"{path}.frostflow.part"
+    with open(part, "wb") as f:
         f.truncate(size)
         for start in (0, half):
             f.seek(start)
             f.write(body[start:start + quarter])
-    # Written as SQL, not through StateManager, so it also describes databases that
-    # already exist on users' machines.
     now = time.time()
     with sqlite3.connect(state_manager.DB_PATH) as db:
         db.execute("INSERT INTO downloads (id, url, filename, filepath, file_size, downloaded_bytes, status,"
                    " supports_range, etag, last_modified, created_at, updated_at)"
                    " VALUES ('old', ?, ?, ?, ?, ?, 'paused', 1, ?, ?, ?, ?)",
-                   (url, os.path.basename(path), str(path), size, half, etag, last_modified, now, now))
+                   (url, os.path.basename(path), part, size, half, etag, last_modified, now, now))
         db.executemany("INSERT INTO chunks (download_id, chunk_index, start_byte, end_byte, downloaded_bytes,"
                        " status, updated_at) VALUES ('old', ?, ?, ?, ?, 'downloading', ?)",
                        [(0, 0, half - 1, quarter, now), (1, half, size - 1, quarter, now)])
@@ -172,3 +171,30 @@ async def test_pause_then_resume(faults, settings):
     await asyncio.wait_for(job, 10)
     assert rows("SELECT status FROM downloads") == [("paused",)]
     assert saved(await fetch(faults.url("/a.bin"))) == body
+
+
+# ── What a crash would leave ──
+
+async def test_saved_progress_never_exceeds_what_is_on_disk(faults, settings):
+    """Reads the database and the file mid-download: exactly what a crash would leave."""
+    settings(max_connections_per_download=1, flush_interval=0.7)
+    body = random_bytes(4 * MB)
+    faults.add("/a.bin", body, rate=MB)
+    engine = SwarmEngine(faults.url("/a.bin"))
+    job = asyncio.create_task(engine.execute())
+    chunks = []
+    while not job.done() and not any(count for _, count in chunks):
+        await asyncio.sleep(0.05)
+        chunks = rows("SELECT start_byte, downloaded_bytes FROM chunks")
+    with open(engine._part_path, "rb") as f:
+        on_disk = f.read()
+    engine.cancel()
+    await asyncio.wait_for(job, 10)
+    for start, count in chunks:
+        assert on_disk[start:start + count] == body[start:start + count]
+
+
+async def test_unknown_size_is_recorded(faults, settings):
+    faults.add("/a.bin", random_bytes(MB), chunked=True, head_status=405)
+    await fetch(faults.url("/a.bin"))
+    assert rows("SELECT filename, file_size FROM history") == [("a.bin", MB)]
