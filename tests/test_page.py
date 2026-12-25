@@ -414,7 +414,7 @@ def test_only_the_form_sends_the_typed_headers_and_only_once(page):
 def test_several_pasted_links_are_shown_first(page, in_field):
     page.evaluate("navigator.clipboard.writeText('# mine\\nhttps://example.com/1\\r\\nhttps://example.com/2')")
     page.focus("#urlInput" if in_field else "#openHelp")
-    page.keyboard.press("Control+v")
+    page.keyboard.press("ControlOrMeta+v")
     page.wait_for_selector("#batchDialog[open]")
     assert calls(page, "trigger_download") == []
     page.click("#batchList li:nth-child(2) label")
@@ -425,10 +425,10 @@ def test_several_pasted_links_are_shown_first(page, in_field):
 
 def test_one_pasted_link_starts_only_outside_a_field(page):
     page.evaluate("navigator.clipboard.writeText('https://example.com/a b')")
-    page.keyboard.press("Control+v")
+    page.keyboard.press("ControlOrMeta+v")
     assert page.input_value("#urlInput") == "https://example.com/a b" and calls(page, "trigger_download") == []
     page.focus("#openHelp")
-    page.keyboard.press("Control+v")
+    page.keyboard.press("ControlOrMeta+v")
     until(page, "window.calls.some((c) => c[0] === 'trigger_download')")
     assert calls(page, "trigger_download") == [["https://example.com/a", None]]
 

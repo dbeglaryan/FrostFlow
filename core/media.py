@@ -141,7 +141,8 @@ def turbo_opts():
         "concurrent_fragment_downloads": cfg.get("concurrent_fragments", 16),
         "http_chunk_size": cfg.get("http_chunk_size", 10485760),  # YouTube slows bigger requests down
         "throttledratelimit": cfg.get("throttled_rate", 100000),  # look for a new link below this speed
-        "buffersize": 1048576,
+        "buffersize": 131072,  # a cancel is noticed only between two blocks, so keep them small,
+        "noresizebuffer": True,  # also after a fast start
         "socket_timeout": 30,
     }
     if cfg.get("bandwidth_limit", 0) > 0:
