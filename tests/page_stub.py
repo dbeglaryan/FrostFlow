@@ -37,9 +37,13 @@ class _Files(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
 
+class _Server(ThreadingHTTPServer):
+    request_queue_size = 128  # with the usual 5, Windows refuses a connection when a page asks for many files at once
+
+
 class PageServer:
     def __enter__(self):
-        self.http = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Files, directory=str(WEB)))
+        self.http = _Server(("127.0.0.1", 0), partial(_Files, directory=str(WEB)))
         self.http.prefs = "{}"
         self.base = f"http://127.0.0.1:{self.http.server_port}"
         threading.Thread(target=self.http.serve_forever, daemon=True).start()

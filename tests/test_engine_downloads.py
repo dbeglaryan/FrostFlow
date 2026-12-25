@@ -96,7 +96,7 @@ async def test_429_waits_for_retry_after(faults, settings):
     faults.add("/a.bin", random_bytes(MB), faults=[Status(429, retry_after=0.6)])
     assert saved(await fetch(faults.url("/a.bin"))) == random_bytes(MB)
     first, second = faults.data_requests("/a.bin")
-    assert second.time - first.time >= 0.6
+    assert second.time - first.time >= 0.55  # the clock of Windows moves in steps of 0.016 s
 
 
 async def test_404_on_the_data_request_is_not_retried(faults, settings):
