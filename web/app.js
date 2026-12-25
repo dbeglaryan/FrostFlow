@@ -513,8 +513,34 @@ function show_format_picker(url, title, thumbnail, duration, formats) {
         </button>
     </div>`;
 
+    const transcriptHtml = `
+    <div class="glass-card rounded-lg p-2.5 mb-3">
+        <div class="flex items-center gap-2 mb-2">
+            <svg class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            <span class="text-xs font-medium text-gray-300">Download Transcript</span>
+        </div>
+        <div class="flex items-center gap-2">
+            <select id="fmtTranscriptLang" class="bg-surface-900/80 border border-white/5 rounded px-2 py-1 text-[10px] focus:outline-none flex-shrink-0">
+                <option value="en">English</option>
+                <option value="es">Spanish</option>
+                <option value="fr">French</option>
+                <option value="de">German</option>
+                <option value="pt">Portuguese</option>
+                <option value="ar">Arabic</option>
+                <option value="ja">Japanese</option>
+                <option value="ko">Korean</option>
+                <option value="zh">Chinese</option>
+                <option value="hi">Hindi</option>
+                <option value="ru">Russian</option>
+            </select>
+            <button onclick="downloadTranscript('srt')" class="text-[10px] text-cyan-400 hover:text-cyan-300 font-medium px-2 py-1 rounded-lg border border-cyan-500/20 hover:bg-cyan-500/10 transition-all">SRT</button>
+            <button onclick="downloadTranscript('txt')" class="text-[10px] text-cyan-400 hover:text-cyan-300 font-medium px-2 py-1 rounded-lg border border-cyan-500/20 hover:bg-cyan-500/10 transition-all">TXT</button>
+            <button onclick="downloadTranscript('json')" class="text-[10px] text-cyan-400 hover:text-cyan-300 font-medium px-2 py-1 rounded-lg border border-cyan-500/20 hover:bg-cyan-500/10 transition-all">JSON</button>
+        </div>
+    </div>`;
+
     const list = document.getElementById("formatList");
-    list.innerHTML = subtitleHtml + audioExtractHtml + formats.map(f => {
+    list.innerHTML = subtitleHtml + audioExtractHtml + transcriptHtml + formats.map(f => {
         const isTurbo = f.format_id === "bestvideo+bestaudio/best";
         const isRecommended = f.format_id === "best";
         const isAudio = !f.has_video && f.has_audio;
@@ -573,6 +599,13 @@ function extractAudioFromPicker() {
     _formatPickerUrl = "";
 }
 
+function downloadTranscript(outputFormat) {
+    const lang = document.getElementById("fmtTranscriptLang")?.value || "en";
+    document.getElementById("formatModal").classList.add("hidden");
+    eel.download_transcript(_formatPickerUrl, lang, outputFormat);
+    _formatPickerUrl = "";
+}
+
 eel.expose(close_format_picker);
 function close_format_picker() {
     document.getElementById("formatModal").classList.add("hidden");
@@ -581,6 +614,36 @@ function close_format_picker() {
 
 // Keep the non-eel version for internal use
 function closeFormatPicker() { close_format_picker(); }
+
+// ── Social Media Action Picker ──
+let _socialPickerUrl = "";
+
+eel.expose(show_social_action_picker);
+function show_social_action_picker(url) {
+    _socialPickerUrl = url;
+    const urlEl = document.getElementById("socialActionUrl");
+    urlEl.textContent = url;
+    urlEl.title = url;
+    document.getElementById("socialActionModal").classList.remove("hidden");
+}
+
+function closeSocialActionPicker() {
+    document.getElementById("socialActionModal").classList.add("hidden");
+    _socialPickerUrl = "";
+}
+
+function socialDownloadVideo() {
+    const url = _socialPickerUrl;
+    closeSocialActionPicker();
+    if (url) eel.social_download_video(url);
+}
+
+function socialExtractAudio() {
+    const url = _socialPickerUrl;
+    const fmt = document.getElementById("socialAudioFormat")?.value || "mp3";
+    closeSocialActionPicker();
+    if (url) eel.social_extract_audio(url, fmt);
+}
 
 // ── Duplicate Detection ──
 
@@ -655,6 +718,8 @@ function load_settings(settings) {
     if (compressEl) compressEl.value = settings.compress_quality || "balanced";
     const subtitleEl = document.getElementById("settSubtitleLang");
     if (subtitleEl) subtitleEl.value = settings.subtitle_lang || "none";
+    const ffmpegEl = document.getElementById("settFfmpegPath");
+    if (ffmpegEl) ffmpegEl.value = settings.ffmpeg_path || "";
 }
 
 eel.expose(load_history);
@@ -856,12 +921,25 @@ function saveSettings() {
         cookie_file: (document.getElementById("settCookieFile") || {}).value || "",
         webhook_url: (document.getElementById("settWebhookUrl") || {}).value || "",
         subtitle_lang: (document.getElementById("settSubtitleLang") || {}).value || "none",
+        ffmpeg_path: (document.getElementById("settFfmpegPath") || {}).value || "",
     };
     eel.save_settings(settings);
     const soundSel = document.getElementById("settSoundType");
     if (soundSel) localStorage.setItem('frostflow-sound-type', soundSel.value);
     closeSettings();
     showToast("Settings saved", "success");
+}
+
+// ── FFmpeg path ──
+
+function browseFfmpegFolder() {
+    eel.browse_ffmpeg_folder();
+}
+
+eel.expose(set_ffmpeg_path);
+function set_ffmpeg_path(folder) {
+    const el = document.getElementById("settFfmpegPath");
+    if (el) el.value = folder;
 }
 
 // ── Cookie Extraction ──
@@ -1341,6 +1419,9 @@ document.addEventListener("contextmenu", (e) => {
     document.getElementById("ctxOpenFile").style.display = dl.status === "completed" ? "" : "none";
     document.getElementById("ctxOpenFolder").style.display = dl.status === "completed" ? "" : "none";
     document.getElementById("ctxCopyHash").style.display = dl.status === "completed" ? "" : "none";
+    document.getElementById("ctxExtractAudio").style.display = dl.status === "completed" ? "" : "none";
+    document.getElementById("ctxConvertTo").style.display = dl.status === "completed" ? "" : "none";
+    document.getElementById("ctxConvertSubmenu").classList.add("hidden");
 
     // Position menu at cursor
     menu.style.left = `${Math.min(e.clientX, window.innerWidth - 200)}px`;
@@ -1384,6 +1465,22 @@ function ctxRetry() {
 }
 function ctxCancel() {
     if (_ctxDownloadId) cancelDownload(_ctxDownloadId);
+}
+function ctxExtractAudio() {
+    if (_ctxDownloadUrl) {
+        eel.extract_audio(_ctxDownloadUrl, "mp3");
+        showToast("Extracting audio...", "info");
+    }
+}
+function ctxShowConvertMenu() {
+    document.getElementById("ctxConvertSubmenu").classList.toggle("hidden");
+}
+function ctxConvert(targetFormat) {
+    if (_ctxDownloadId) {
+        document.getElementById("contextMenu").classList.add("hidden");
+        eel.convert_file(_ctxDownloadId, targetFormat);
+        showToast(`Converting to ${targetFormat.toUpperCase()}...`, "info");
+    }
 }
 
 // Legacy showContextMenu kept for backward compatibility
@@ -2091,6 +2188,7 @@ function show_playlist(playlistTitle, videos) {
     // videos: [{url, title, thumbnail, duration, index}]
     playlistVideos = videos.map(v => ({ ...v, selected: true }));
 
+    document.getElementById("playlistLoading").classList.add("hidden");
     document.getElementById("playlistTitle").textContent = playlistTitle || "Playlist";
     document.getElementById("playlistModal").classList.remove("hidden");
     document.body.style.overflow = "hidden";
@@ -2155,12 +2253,24 @@ function updatePlaylistSelection() {
         `${selected.length} of ${playlistVideos.length} videos selected`;
 }
 
+function togglePlaylistTranscriptOpts() {
+    const quality = document.getElementById("playlistQuality").value;
+    const transcriptOpts = document.getElementById("playlistTranscriptOpts");
+    const mutedLabel = document.getElementById("playlistMuted")?.closest("label");
+    if (quality === "transcript") {
+        transcriptOpts.classList.remove("hidden");
+        if (mutedLabel) mutedLabel.classList.add("hidden");
+    } else {
+        transcriptOpts.classList.add("hidden");
+        if (mutedLabel) mutedLabel.classList.remove("hidden");
+    }
+}
+
 function downloadPlaylistSelected() {
     const selected = playlistVideos.filter(v => v.selected);
     if (selected.length === 0) return;
 
     const quality = document.getElementById("playlistQuality").value;
-    const muted = document.getElementById("playlistMuted").checked;
 
     const videos = selected.map(v => ({
         url: v.url,
@@ -2169,12 +2279,35 @@ function downloadPlaylistSelected() {
     }));
 
     closePlaylistModal();
-    eel.download_playlist(videos, quality, muted);
+
+    if (quality === "transcript") {
+        const lang = document.getElementById("playlistTranscriptLang").value;
+        const fmt = document.getElementById("playlistTranscriptFormat").value;
+        eel.download_playlist_transcripts(videos, lang, fmt);
+    } else {
+        const muted = document.getElementById("playlistMuted").checked;
+        eel.download_playlist(videos, quality, muted);
+    }
 }
 
 eel.expose(playlist_loading);
 function playlist_loading(message) {
+    // Open the playlist modal in its loading state (spinner shown, list empty)
+    // while the backend fetches the video list.
+    const modal = document.getElementById("playlistModal");
+    modal.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    document.getElementById("playlistLoading").classList.remove("hidden");
+    document.getElementById("playlistList").innerHTML = "";
+    document.getElementById("playlistTitle").textContent = "";
     document.getElementById("playlistLoadStatus").textContent = message || "Loading...";
+}
+
+eel.expose(playlist_error);
+function playlist_error(message) {
+    document.getElementById("playlistLoading").classList.add("hidden");
+    closePlaylistModal();
+    showToast(message || "Playlist failed to load", "error");
 }
 
 // ── cURL Import ──

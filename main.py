@@ -199,7 +199,7 @@ def _get_auth_site_name(url):
 
 
 def _get_ydl_cookie_opts():
-    """Build yt-dlp cookie options (shared across all extraction functions)."""
+    """Build yt-dlp cookie/ffmpeg options (shared across all extraction functions)."""
     opts = {}
     if cfg.get("use_browser_cookies", True):
         browser = _detect_browser_for_cookies()
@@ -208,6 +208,12 @@ def _get_ydl_cookie_opts():
     cookie_file = cfg.get("cookie_file")
     if cookie_file and os.path.exists(cookie_file) and "cookiesfrombrowser" not in opts:
         opts["cookiefile"] = cookie_file
+    # Tell yt-dlp where to find ffmpeg (respects user-configured path)
+    from core.compressor import _get_ffmpeg_exe
+    ffmpeg_exe = _get_ffmpeg_exe("ffmpeg")
+    ffmpeg_dir = os.path.dirname(os.path.abspath(ffmpeg_exe)) if os.path.isfile(ffmpeg_exe) else None
+    if ffmpeg_dir:
+        opts["ffmpeg_location"] = ffmpeg_dir
     return opts
 
 
@@ -250,10 +256,8 @@ def trigger_download(url, headers=None):
             # YouTube playlist — load all videos for selection
             eel.spawn(_extract_playlist, single_url)
         elif _is_social_media(single_url):
-            # Social media — skip picker, download best quality immediately
-            dl_id = _make_dl_id(single_url)
-            eel.add_download_card(dl_id, "Downloading...", single_url, 0)()
-            eel.spawn(_run_video_download, single_url, dl_id, "best")
+            # Social media — show quick-action picker (video or audio)
+            eel.show_social_action_picker(single_url)()
         elif is_video_site(single_url):
             # YouTube / Vimeo / etc — show quality picker
             eel.spawn(_extract_formats, single_url)
@@ -277,6 +281,23 @@ def start_video_download(url, format_id):
         eel.spawn(_run_video_download_muted, url, dl_id, actual_format)
     else:
         eel.spawn(_run_video_download, url, dl_id, format_id)
+
+
+@eel.expose
+def social_download_video(url):
+    """User chose 'Download Video' from the social media action picker."""
+    url = _normalize_url(url)
+    if not url:
+        return
+    dl_id = _make_dl_id(url)
+    eel.add_download_card(dl_id, "Downloading...", url, 0)()
+    eel.spawn(_run_video_download, url, dl_id, "best")
+
+
+@eel.expose
+def social_extract_audio(url, format_type="mp3"):
+    """User chose 'Extract Audio' from the social media action picker."""
+    extract_audio(url, format_type)
 
 
 def _run_video_download_muted(url, dl_id, format_id):
@@ -338,9 +359,8 @@ def _run_video_download_muted(url, dl_id, format_id):
         old_stderr = sys.stderr
         sys.stderr = io.StringIO()
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                filename = ydl.prepare_filename(info) if info else "video_muted"
+            info, prepared = _ytdlp_extract_download(ydl_opts, url)
+            filename = prepared if prepared else "video_muted"
         finally:
             sys.stderr = old_stderr
 
@@ -360,50 +380,40 @@ def _run_video_download_muted(url, dl_id, format_id):
 # ── Playlist Extraction ──
 
 def _extract_playlist(url):
-    """Extract all videos from a YouTube playlist and send to UI for selection."""
-    import yt_dlp
-    import io, sys
+    """Extract all videos from a YouTube playlist and send to UI for selection.
 
-    try:
-        eel.show_format_picker("", "Loading playlist...", "", 0, [])()
+    IMPORTANT: eel runs this as a gevent greenlet, and the app does NOT
+    monkey-patch gevent, so yt-dlp's blocking network I/O would otherwise stall
+    the entire gevent hub — including the websocket that talks to the UI. For a
+    big playlist (900+ videos) that stall lasts long enough that the browser
+    drops the connection and the playlist never loads.
 
-        ydl_opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "extract_flat": "in_playlist",  # Fast flat extraction within playlist
-            "noplaylist": False,             # Allow playlist extraction
-            **_get_ydl_cookie_opts(),
-        }
+    So the blocking extraction is done in a REAL OS thread while this greenlet
+    just polls and pumps loading messages, keeping the hub (and websocket)
+    responsive. This mirrors how _run_swarm_download offloads its heavy work.
+    """
+    eel.playlist_loading("Fetching video list…")()
 
-        old_stderr = sys.stderr
-        sys.stderr = io.StringIO()
+    result = {"videos": None, "title": "Playlist", "error": None, "expected": 0}
+    done = threading.Event()
+
+    def worker():
+        import yt_dlp
+        import io, sys
+
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-        finally:
-            sys.stderr = old_stderr
+            ydl_opts = {
+                "quiet": True,
+                "no_warnings": True,
+                "extract_flat": "in_playlist",  # Fast flat extraction within playlist
+                "noplaylist": False,             # Allow playlist extraction
+                "ignoreerrors": True,            # skip unavailable entries, keep the rest
+                "socket_timeout": 30,            # don't hang forever on a stuck request
+                "retries": 5,
+                "extractor_retries": 3,
+                **_get_ydl_cookie_opts(),
+            }
 
-        if not info:
-            eel.show_error("Failed to load playlist")()
-            return
-
-        # Close the format picker that we used as loading indicator
-        eel.close_format_picker()()
-
-        playlist_title = info.get("title", "Playlist")
-
-        # entries can be a generator/LazyList — always materialize to a real list
-        raw_entries = info.get("entries")
-        if raw_entries is None:
-            entries = []
-        else:
-            # Force full materialization (generators exhaust on first iteration)
-            entries = list(raw_entries)
-
-        # If still empty, try nested playlist structure (playlist of playlists)
-        if not entries and info.get("_type") == "playlist" and info.get("url"):
-            log.info("Retrying playlist extraction with full mode...")
-            ydl_opts["extract_flat"] = False
             old_stderr = sys.stderr
             sys.stderr = io.StringIO()
             try:
@@ -411,37 +421,104 @@ def _extract_playlist(url):
                     info = ydl.extract_info(url, download=False)
             finally:
                 sys.stderr = old_stderr
-            if info:
-                playlist_title = info.get("title", playlist_title)
-                raw_entries = info.get("entries")
-                entries = list(raw_entries) if raw_entries else []
 
-        videos = []
-        for i, entry in enumerate(entries):
-            if entry is None:
-                continue
+            if not info:
+                result["error"] = "Failed to load playlist"
+                return
 
-            # Extract thumbnail safely
-            thumb = entry.get("thumbnail", "")
-            if not thumb:
-                thumbs = entry.get("thumbnails")
-                if thumbs and isinstance(thumbs, list) and len(thumbs) > 0:
-                    thumb = thumbs[0].get("url", "")
+            playlist_title = info.get("title", "Playlist")
 
-            videos.append({
-                "url": entry.get("url") or entry.get("webpage_url") or f"https://www.youtube.com/watch?v={entry.get('id', '')}",
-                "title": entry.get("title") or f"Video {i + 1}",
-                "thumbnail": thumb,
-                "duration": entry.get("duration") or 0,
-                "index": i + 1,
-            })
+            # entries can be a generator/LazyList — always materialize to a real
+            # list (this is what actually drives the paginated network fetches).
+            raw_entries = info.get("entries")
+            entries = list(raw_entries) if raw_entries is not None else []
 
-        log.info(f"Playlist loaded: {playlist_title} — {len(videos)} videos")
-        eel.show_playlist(playlist_title, videos)()
+            # If still empty, try nested playlist structure (playlist of playlists)
+            if not entries and info.get("_type") == "playlist" and info.get("url"):
+                log.info("Retrying playlist extraction with full mode...")
+                ydl_opts["extract_flat"] = False
+                old_stderr = sys.stderr
+                sys.stderr = io.StringIO()
+                try:
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        info = ydl.extract_info(url, download=False)
+                finally:
+                    sys.stderr = old_stderr
+                if info:
+                    playlist_title = info.get("title", playlist_title)
+                    raw_entries = info.get("entries")
+                    entries = list(raw_entries) if raw_entries else []
 
-    except Exception as e:
-        log.error(f"Playlist extraction failed: {e}\n{traceback.format_exc()}")
-        eel.show_error(f"Playlist load failed: {e}")()
+            videos = []
+            for i, entry in enumerate(entries):
+                if entry is None:
+                    continue
+
+                # Extract thumbnail safely
+                thumb = entry.get("thumbnail", "")
+                if not thumb:
+                    thumbs = entry.get("thumbnails")
+                    if thumbs and isinstance(thumbs, list) and len(thumbs) > 0:
+                        thumb = thumbs[0].get("url", "")
+
+                videos.append({
+                    "url": entry.get("url") or entry.get("webpage_url") or f"https://www.youtube.com/watch?v={entry.get('id', '')}",
+                    "title": entry.get("title") or f"Video {i + 1}",
+                    "thumbnail": thumb,
+                    "duration": entry.get("duration") or 0,
+                    "index": i + 1,
+                })
+
+            result["title"] = playlist_title
+            result["videos"] = videos
+            # yt-dlp's own idea of the total, used to detect silent truncation
+            # (e.g. an outdated yt-dlp that stops paginating at 100).
+            result["expected"] = info.get("playlist_count") or 0
+
+        except Exception as e:
+            result["error"] = str(e)
+            log.error(f"Playlist extraction failed: {e}\n{traceback.format_exc()}")
+        finally:
+            done.set()
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    # Poll from the greenlet so the gevent hub / websocket stays alive while the
+    # (blocking) extraction runs on the real thread above.
+    ticks = 0
+    while not done.is_set():
+        eel.sleep(0.25)  # gevent-cooperative — yields to the websocket server
+        ticks += 1
+        if ticks % 4 == 0:  # ~once per second
+            secs = ticks // 4
+            msg = "Fetching video list…" if secs < 3 else f"Loading large playlist… {secs}s elapsed"
+            try:
+                eel.playlist_loading(msg)()
+            except Exception:
+                pass
+
+    if result["error"]:
+        eel.playlist_error(f"Playlist load failed: {result['error']}")()
+        return
+
+    videos = result["videos"] or []
+    if not videos:
+        eel.playlist_error("No videos found in this playlist")()
+        return
+
+    log.info(f"Playlist loaded: {result['title']} — {len(videos)} videos")
+    eel.show_playlist(result["title"], videos)()
+
+    # Detect silent truncation (e.g. an outdated yt-dlp that stops at 100 items).
+    # A handful missing is normal (unavailable/deleted videos with ignoreerrors),
+    # so only warn when a large fraction is missing.
+    expected = result.get("expected") or 0
+    if expected and len(videos) < expected * 0.9:
+        log.warning(f"Playlist truncated: got {len(videos)} of {expected}")
+        eel.show_error(
+            f"Loaded {len(videos)} of {expected} tracks. If many are missing, "
+            f"update yt-dlp (pip install -U yt-dlp) and reload the playlist."
+        )()
 
 
 @eel.expose
@@ -474,17 +551,44 @@ def download_playlist(videos, quality="720", muted=False):
         if not url:
             continue
 
-        # Download with audio
         dl_id = _make_dl_id(url)
+
+        if quality == "audio":
+            # "Audio Only" → produce a real audio file (MP3), the same as the
+            # standalone Extract Audio feature. Downloading the raw "bestaudio"
+            # stream instead would leave a .webm/.m4a that opens in a video
+            # player rather than the audio track the user asked for.
+            short_name = _safe_filename(title, "mp3") if title else url[:60]
+            eel.add_download_card(dl_id, short_name, url, 0)()
+            eel.spawn(_run_audio_extraction, url, dl_id, "mp3")
+            continue
+
+        # Download with audio
         short_name = _safe_filename(title, "mp4") if title else url[:60]
         eel.add_download_card(dl_id, short_name, url, 0)()
         eel.spawn(_run_video_download, url, dl_id, format_id)
 
         # Also download muted version if requested
-        if muted and quality != "audio":
+        if muted:
             dl_id_muted = _make_dl_id(url + "_muted")
             eel.add_download_card(dl_id_muted, f"{short_name} (muted)", url, 0)()
             eel.spawn(_run_video_download_muted, url, dl_id_muted, quality)
+
+
+@eel.expose
+def download_playlist_transcripts(videos, lang="en", output_format="srt"):
+    """Download transcripts for selected playlist videos."""
+    if not videos:
+        return
+    log.info(f"Playlist transcript download: {len(videos)} videos, lang={lang}, format={output_format}")
+    for v in videos:
+        url = v.get("url")
+        if not url:
+            continue
+        dl_id = _make_dl_id(url + "_transcript")
+        title = v.get("title", "video")
+        eel.add_download_card(dl_id, f"{title[:50]} (transcript)", url, 0)()
+        eel.spawn(_run_transcript_download, url, dl_id, lang, output_format)
 
 
 # ── Format Extraction (runs in eel.spawn thread) ──
@@ -746,21 +850,28 @@ def _build_turbo_opts(format_id, dest_folder, progress_hook):
         "continuedl": False,
 
         # ── TURBO: 16 parallel fragment threads (doubled from 8) ──
-        "concurrent_fragment_count": n_frags,
+        # (correct yt-dlp key — the old "concurrent_fragment_count" was silently ignored)
+        "concurrent_fragment_downloads": n_frags,
 
         # ── TURBO: 10MB chunks — YouTube's anti-throttle sweet spot ──
         "http_chunk_size": chunk_size,
 
         # ── TURBO: Auto re-extract if throttled below 100KB/s ──
-        "throttled_rate": throttled,
+        # (correct yt-dlp key — the old "throttled_rate" was silently ignored)
+        "throttledratelimit": throttled,
 
         # ── TURBO: Buffer more data before writing ──
         "buffersize": 1048576,  # 1MB read buffer
 
         # ── Network optimization ──
         "socket_timeout": 30,
-        "source_address": "0.0.0.0",  # bind to all interfaces
     }
+
+    # ── Bandwidth limiter ──
+    bw_limit = cfg.get("bandwidth_limit", 0)
+    if bw_limit > 0:
+        ydl_opts["ratelimit"] = bw_limit
+        log.info(f"TURBO: bandwidth limited to {bw_limit / 1024:.0f} KB/s")
 
     log.info(f"TURBO: yt-dlp native ({n_frags} concurrent fragments, 10MB chunks)")
 
@@ -777,7 +888,132 @@ def _build_turbo_opts(format_id, dest_folder, progress_hook):
         ydl_opts["cookiefile"] = cookie_file
         log.info(f"TURBO: using cookie file {cookie_file}")
 
+    # ── ffmpeg location (custom path or resolved from PATH) ──
+    from core.compressor import _get_ffmpeg_exe
+    ffmpeg_exe = _get_ffmpeg_exe("ffmpeg")
+    if os.path.isfile(ffmpeg_exe):
+        ydl_opts["ffmpeg_location"] = os.path.dirname(os.path.abspath(ffmpeg_exe))
+
     return ydl_opts
+
+
+# ── YouTube 403 Recovery ──
+#
+# YouTube's default `web` / `web_safari` player clients increasingly require a
+# GVS PO token to fetch the actual video bytes. Without one, the *download*
+# (not the metadata extraction) fails with:
+#     ERROR: unable to download video data: HTTP Error 403: Forbidden
+# The clients below fetch stream URLs that generally don't need a PO token, so
+# when we hit a 403 we re-extract and retry through them before giving up.
+_YT_CLIENT_FALLBACKS = [
+    ["tv", "ios", "android_vr"],
+    ["android", "ios", "mweb"],
+]
+
+
+def _is_forbidden_error(err):
+    """True if `err` looks like the YouTube 403 / GVS-token download failure."""
+    s = str(err).lower()
+    return (
+        "http error 403" in s
+        or ("403" in s and "forbidden" in s)
+        or "unable to download video data" in s
+    )
+
+
+def _with_player_clients(ydl_opts, clients):
+    """Copy ydl_opts, pinning YouTube to specific player clients for a retry."""
+    opts = dict(ydl_opts)
+    extractor_args = dict(opts.get("extractor_args") or {})
+    youtube_args = dict(extractor_args.get("youtube") or {})
+    youtube_args["player_client"] = list(clients)
+    extractor_args["youtube"] = youtube_args
+    opts["extractor_args"] = extractor_args
+    # Chunked range requests can themselves be what YouTube 403s, so drop the
+    # explicit chunk size on fallback attempts and let yt-dlp stream normally.
+    opts.pop("http_chunk_size", None)
+    return opts
+
+
+def _ytdlp_run(ydl_opts, url):
+    """Run a yt-dlp download, recovering from cookie failures and 403s.
+
+    On a 403 ("unable to download video data / Forbidden") it re-extracts with
+    alternate YouTube player clients that don't require a PO token. Raises the
+    last error if every strategy fails.
+    """
+    import yt_dlp
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.download([url])
+        return
+    except Exception as e:
+        # Cookie DB locked/unreadable — retry once without cookies.
+        if "cookie" in str(e).lower() and "cookiesfrombrowser" in ydl_opts:
+            log.warning(f"Cookie error during download, retrying without cookies: {e}")
+            no_cookie = dict(ydl_opts)
+            no_cookie.pop("cookiesfrombrowser", None)
+            return _ytdlp_run(no_cookie, url)
+        if not _is_forbidden_error(e):
+            raise
+        last_err = e
+
+    # 403 recovery ladder — try progressively different player clients.
+    for clients in _YT_CLIENT_FALLBACKS:
+        log.warning(f"403 recovery: retrying with player_client={clients}")
+        try:
+            with yt_dlp.YoutubeDL(_with_player_clients(ydl_opts, clients)) as ydl:
+                ydl.download([url])
+            log.info(f"403 recovery succeeded with player_client={clients}")
+            return
+        except Exception as e:
+            last_err = e
+            if not _is_forbidden_error(e):
+                raise  # a different failure — stop cycling clients
+
+    raise last_err
+
+
+def _ytdlp_extract_download(ydl_opts, url):
+    """extract_info(download=True) with the same cookie + 403 recovery as _ytdlp_run.
+
+    Used by the audio-extraction and muted-download paths, which need the info
+    dict for the output filename. Returns (info, prepared_filename).
+    """
+    import yt_dlp
+
+    strategies = [ydl_opts] + [_with_player_clients(ydl_opts, c) for c in _YT_CLIENT_FALLBACKS]
+
+    last_err = None
+    for i, opts in enumerate(strategies):
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                filename = ydl.prepare_filename(info) if info else None
+            return info, filename
+        except Exception as e:
+            last_err = e
+            # Cookie DB locked/unreadable — retry this strategy without cookies.
+            if "cookie" in str(e).lower() and "cookiesfrombrowser" in opts:
+                log.warning(f"Cookie error, retrying without cookies: {e}")
+                no_cookie = dict(opts)
+                no_cookie.pop("cookiesfrombrowser", None)
+                try:
+                    with yt_dlp.YoutubeDL(no_cookie) as ydl:
+                        info = ydl.extract_info(url, download=True)
+                        filename = ydl.prepare_filename(info) if info else None
+                    return info, filename
+                except Exception as e2:
+                    last_err = e2
+                    e = e2
+            if not _is_forbidden_error(e):
+                raise
+            if i + 1 < len(strategies):
+                next_clients = strategies[i + 1]["extractor_args"]["youtube"]["player_client"]
+                log.warning(f"403 recovery: retrying with player_client={next_clients}")
+
+    raise last_err
 
 
 # ── Video Download (TURBO MODE) ──
@@ -947,18 +1183,9 @@ def _run_video_download(url, dl_id, format_id):
         log.info(f"TURBO downloading: format={format_id} | "
                  f"frags={n_frags} | chunk=10MB")
 
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                ydl.download([url])
-        except Exception as e:
-            if "cookie" in str(e).lower() and "cookiesfrombrowser" in ydl_opts:
-                # Cookie loading failed mid-download — retry without cookies
-                log.warning(f"Cookie error during download, retrying without cookies: {e}")
-                ydl_opts.pop("cookiesfrombrowser", None)
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    ydl.download([url])
-            else:
-                raise
+        # Resilient download: recovers from cookie failures and YouTube 403s
+        # (retries with alternate player clients that don't need a PO token).
+        _ytdlp_run(ydl_opts, url)
 
         elapsed = time.time() - start_time
         avg_speed = final_filesize / max(elapsed, 0.001) if final_filesize else 0
@@ -990,8 +1217,37 @@ def _run_video_download(url, dl_id, format_id):
                     pass
 
     except Exception as e:
-        log.error(f"Video download failed: {e}\n{traceback.format_exc()}")
-        eel.download_error(dl_id, str(e))()
+        # Auto-retry logic
+        if cfg.get("auto_retry"):
+            max_retries = cfg.get("max_retries", 3)
+            for attempt in range(1, max_retries + 1):
+                log.warning(f"Video download failed (attempt {attempt}/{max_retries}), retrying: {e}")
+                eel.update_progress({
+                    "download_id": dl_id, "percent": 0,
+                    "speed_formatted": f"Retrying ({attempt}/{max_retries})...",
+                    "eta_formatted": "", "status": "downloading", "connections": 0,
+                })()
+                time.sleep(5)
+                try:
+                    ydl_opts = _build_turbo_opts(format_id, dest_folder, progress_hook)
+                    if _subtitle_prefs.get("enabled"):
+                        ydl_opts["writesubtitles"] = True
+                        ydl_opts["writeautomaticsub"] = _subtitle_prefs.get("auto", True)
+                        ydl_opts["subtitleslangs"] = [_subtitle_prefs.get("lang", "en")]
+                        ydl_opts["subtitlesformat"] = "srt/vtt/best"
+                    _ytdlp_run(ydl_opts, url)
+                    log.info(f"Retry {attempt} succeeded for {url}")
+                    display_name = os.path.basename(final_filename) if final_filename else "Video"
+                    eel.download_completed(dl_id, display_name)()
+                    break
+                except Exception as retry_err:
+                    e = retry_err
+                    if attempt == max_retries:
+                        log.error(f"Video download failed after {max_retries} retries: {e}\n{traceback.format_exc()}")
+                        eel.download_error(dl_id, str(e))()
+        else:
+            log.error(f"Video download failed: {e}\n{traceback.format_exc()}")
+            eel.download_error(dl_id, str(e))()
     finally:
         _active_engines.pop(dl_id, None)
 
@@ -1048,8 +1304,42 @@ def _run_swarm_download(direct_url, dl_id, filename, http_headers):
         # Engine was paused — UI already notified via download_paused callback
         log.info(f"Download paused: {dl_id}")
     elif result["error"]:
-        log.error(f"Download failed: {result['error']}")
-        eel.download_error(dl_id, result["error"])()
+        # Auto-retry logic for swarm downloads
+        if cfg.get("auto_retry"):
+            max_retries = cfg.get("max_retries", 3)
+            for attempt in range(1, max_retries + 1):
+                log.warning(f"Download failed (attempt {attempt}/{max_retries}), retrying: {result['error']}")
+                eel.update_progress({
+                    "download_id": dl_id, "percent": 0,
+                    "speed_formatted": f"Retrying ({attempt}/{max_retries})...",
+                    "eta_formatted": "", "status": "downloading", "connections": 0,
+                })()
+                time.sleep(5)
+                retry_result = {"error": None, "filename": None, "hash": None}
+                retry_done = threading.Event()
+                retry_progress = dict(progress_state)
+                loop = asyncio.new_event_loop()
+                try:
+                    loop.run_until_complete(
+                        _async_engine(direct_url, dl_id, filename, http_headers,
+                                      retry_progress, retry_result)
+                    )
+                except Exception as retry_err:
+                    retry_result["error"] = str(retry_err)
+                finally:
+                    loop.close()
+                if not retry_result["error"]:
+                    display_name = retry_result.get("filename", filename)
+                    file_hash = retry_result.get("hash")
+                    eel.download_completed(dl_id, display_name, file_hash)()
+                    log.info(f"Retry {attempt} succeeded: {display_name}")
+                    break
+                elif attempt == max_retries:
+                    log.error(f"Download failed after {max_retries} retries: {retry_result['error']}")
+                    eel.download_error(dl_id, retry_result["error"])()
+        else:
+            log.error(f"Download failed: {result['error']}")
+            eel.download_error(dl_id, result["error"])()
     else:
         display_name = result.get("filename", filename)
         file_hash = result.get("hash")
@@ -1188,6 +1478,9 @@ def get_settings():
         "cookie_file": cfg.get("cookie_file") or "",
         "webhook_url": cfg.get("webhook_url", ""),
         "post_download_hooks": cfg.get("post_download_hooks", []),
+        "auto_retry": cfg.get("auto_retry", False),
+        "max_retries": cfg.get("max_retries", 5),
+        "ffmpeg_path": cfg.get("ffmpeg_path", ""),
     })()
 
 
@@ -1197,6 +1490,31 @@ def save_settings(settings):
         cfg.set(key, value)
     cfg.save()
     log.info("Settings saved")
+
+
+@eel.expose
+def browse_ffmpeg_folder():
+    """Open a native folder picker so the user can locate ffmpeg."""
+    def _pick():
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            folder = filedialog.askdirectory(title="Select folder containing ffmpeg")
+            root.destroy()
+            if folder:
+                # Validate that the folder actually contains ffmpeg
+                ffmpeg_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+                if os.path.isfile(os.path.join(folder, ffmpeg_name)):
+                    eel.set_ffmpeg_path(folder)()
+                else:
+                    eel.set_ffmpeg_path(folder)()
+                    eel.show_error("Warning: ffmpeg executable not found in the selected folder")()
+        except Exception as e:
+            log.error(f"Folder picker error: {e}")
+    threading.Thread(target=_pick, daemon=True).start()
 
 
 @eel.expose
@@ -2054,14 +2372,16 @@ def _run_audio_extraction(url, dl_id, format_type="mp3"):
             }],
             **_get_ydl_cookie_opts(),
         }
+        bw_limit = cfg.get("bandwidth_limit", 0)
+        if bw_limit > 0:
+            ydl_opts["ratelimit"] = bw_limit
 
         old_stderr = sys.stderr
         sys.stderr = io.StringIO()
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                if info:
-                    final_filename = os.path.splitext(ydl.prepare_filename(info))[0] + f".{format_type}"
+            info, prepared = _ytdlp_extract_download(ydl_opts, url)
+            if info and prepared:
+                final_filename = os.path.splitext(prepared)[0] + f".{format_type}"
         finally:
             sys.stderr = old_stderr
 
@@ -2072,6 +2392,216 @@ def _run_audio_extraction(url, dl_id, format_type="mp3"):
 
     except Exception as e:
         log.error(f"Audio extraction failed: {e}")
+        eel.download_error(dl_id, str(e))()
+
+
+@eel.expose
+def download_transcript(url, lang="en", output_format="srt"):
+    """Download transcript/subtitles only, optionally converting to TXT or JSON."""
+    url = _normalize_url(url)
+    if not url:
+        return
+    dl_id = _make_dl_id(url)
+    log.info(f"Transcript download: {url} -> {output_format} (lang={lang})")
+    eel.add_download_card(dl_id, "Downloading transcript...", url, 0)()
+    eel.spawn(_run_transcript_download, url, dl_id, lang, output_format)
+
+
+def _run_transcript_download(url, dl_id, lang="en", output_format="srt"):
+    """Download subtitles via yt-dlp, then convert SRT to TXT or JSON if requested."""
+    import yt_dlp, io, sys, json as json_mod, re as re_mod, glob as glob_mod
+
+    try:
+        dest_folder = cfg.get("download_dir")
+
+        ydl_opts = {
+            "skip_download": True,
+            "writesubtitles": True,
+            "writeautomaticsub": True,
+            "subtitleslangs": [lang],
+            "subtitlesformat": "srt/vtt/best",
+            "outtmpl": os.path.join(dest_folder, "%(title)s.%(ext)s"),
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            **_get_ydl_cookie_opts(),
+        }
+
+        old_stderr = sys.stderr
+        sys.stderr = io.StringIO()
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+        finally:
+            sys.stderr = old_stderr
+
+        if not info:
+            raise RuntimeError("Could not extract video info")
+
+        # Find the downloaded subtitle file
+        base = os.path.splitext(ydl.prepare_filename(info))[0]
+        srt_path = None
+        for pattern in [f"{base}.{lang}*.srt", f"{base}.{lang}*.vtt", f"{base}*.srt", f"{base}*.vtt"]:
+            matches = glob_mod.glob(pattern)
+            if matches:
+                srt_path = matches[0]
+                break
+
+        if not srt_path or not os.path.exists(srt_path):
+            raise RuntimeError(f"No subtitle file found for language '{lang}'. This video may not have subtitles available.")
+
+        with open(srt_path, "r", encoding="utf-8") as f:
+            srt_content = f.read()
+
+        final_path = srt_path
+
+        if output_format == "txt":
+            # Convert SRT to plain text (strip timestamps and sequence numbers)
+            lines = []
+            for line in srt_content.splitlines():
+                line = line.strip()
+                # Skip empty lines, sequence numbers, and timestamp lines
+                if not line:
+                    continue
+                if re_mod.match(r"^\d+$", line):
+                    continue
+                if re_mod.match(r"\d{2}:\d{2}:\d{2}", line):
+                    continue
+                # Strip HTML-style tags often found in subtitles
+                line = re_mod.sub(r"<[^>]+>", "", line)
+                if line and (not lines or lines[-1] != line):
+                    lines.append(line)
+            txt_path = os.path.splitext(srt_path)[0] + ".txt"
+            with open(txt_path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+            os.remove(srt_path)
+            final_path = txt_path
+
+        elif output_format == "json":
+            # Convert SRT to JSON with timestamps
+            entries = []
+            blocks = re_mod.split(r"\n\n+", srt_content.strip())
+            for block in blocks:
+                block_lines = block.strip().splitlines()
+                if len(block_lines) < 3:
+                    continue
+                # Line 0: sequence number, Line 1: timestamps, Line 2+: text
+                ts_match = re_mod.match(
+                    r"(\d{2}:\d{2}:\d{2}[.,]\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}[.,]\d{3})",
+                    block_lines[1]
+                )
+                if not ts_match:
+                    continue
+                text = " ".join(block_lines[2:])
+                text = re_mod.sub(r"<[^>]+>", "", text).strip()
+                if text:
+                    entries.append({
+                        "start": ts_match.group(1).replace(",", "."),
+                        "end": ts_match.group(2).replace(",", "."),
+                        "text": text,
+                    })
+            json_path = os.path.splitext(srt_path)[0] + ".json"
+            with open(json_path, "w", encoding="utf-8") as f:
+                json_mod.dump(entries, f, indent=2, ensure_ascii=False)
+            os.remove(srt_path)
+            final_path = json_path
+
+        display = os.path.basename(final_path)
+        eel.download_completed(dl_id, display)()
+        log.info(f"Transcript download complete: {display}")
+
+    except Exception as e:
+        log.error(f"Transcript download failed: {e}")
+        eel.download_error(dl_id, str(e))()
+
+
+# ── File Conversion ──
+
+@eel.expose
+def convert_file(download_id, target_format):
+    """Convert a completed download to a different format using ffmpeg."""
+    import subprocess as sp
+
+    try:
+        # Look up file path from state DB
+        loop = asyncio.new_event_loop()
+        try:
+            state = StateManager()
+            loop.run_until_complete(state.init_db())
+            dl = loop.run_until_complete(state.get_download(download_id))
+        finally:
+            loop.close()
+
+        if not dl or not dl.get("filepath"):
+            eel.show_error("File not found in download history")()
+            return
+
+        src_path = dl["filepath"]
+        if not os.path.exists(src_path):
+            eel.show_error(f"File not found: {os.path.basename(src_path)}")()
+            return
+
+        dest_path = os.path.splitext(src_path)[0] + f".{target_format}"
+        conv_dl_id = _make_dl_id(src_path + target_format)
+        display_name = os.path.basename(dest_path)
+
+        log.info(f"Converting {os.path.basename(src_path)} -> {target_format}")
+        eel.add_download_card(conv_dl_id, f"Converting to {target_format.upper()}...", src_path, 0)()
+
+        eel.spawn(_run_file_conversion, src_path, dest_path, conv_dl_id, display_name)
+
+    except Exception as e:
+        log.error(f"Convert file error: {e}")
+
+
+def _run_file_conversion(src_path, dest_path, dl_id, display_name):
+    """Run ffmpeg conversion in a background thread."""
+    import subprocess as sp
+
+    try:
+        eel.update_progress({
+            "download_id": dl_id, "percent": 50,
+            "speed_formatted": "Converting...",
+            "eta_formatted": "", "status": "downloading", "connections": 0,
+        })()
+
+        # Build ffmpeg command
+        from core.compressor import _get_ffmpeg_exe
+        cmd = [_get_ffmpeg_exe("ffmpeg"), "-i", src_path, "-y"]
+
+        ext = os.path.splitext(dest_path)[1].lower()
+        if ext in (".mp3", ".m4a", ".wav", ".aac", ".ogg", ".opus"):
+            # Audio conversion
+            if ext == ".mp3":
+                cmd += ["-vn", "-acodec", "libmp3lame", "-ab", "192k"]
+            elif ext == ".m4a":
+                cmd += ["-vn", "-acodec", "aac", "-ab", "192k"]
+            elif ext == ".wav":
+                cmd += ["-vn", "-acodec", "pcm_s16le"]
+            else:
+                cmd += ["-vn"]
+        else:
+            # Video conversion — copy streams where possible
+            if ext == ".mp4":
+                cmd += ["-c:v", "copy", "-c:a", "aac"]
+            elif ext == ".mkv":
+                cmd += ["-c:v", "copy", "-c:a", "copy"]
+            elif ext == ".webm":
+                cmd += ["-c:v", "libvpx-vp9", "-c:a", "libopus", "-crf", "30", "-b:v", "0"]
+
+        cmd.append(dest_path)
+
+        result = sp.run(cmd, capture_output=True, timeout=600)
+
+        if result.returncode != 0:
+            error_msg = result.stderr.decode("utf-8", errors="replace")[-200:]
+            raise RuntimeError(f"ffmpeg failed: {error_msg}")
+
+        eel.download_completed(dl_id, display_name)()
+        log.info(f"Conversion complete: {display_name}")
+
+    except Exception as e:
+        log.error(f"File conversion failed: {e}")
         eel.download_error(dl_id, str(e))()
 
 
@@ -2096,7 +2626,8 @@ def get_about_info():
     # ffmpeg
     try:
         import subprocess
-        r = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, timeout=5)
+        from core.compressor import _get_ffmpeg_exe
+        r = subprocess.run([_get_ffmpeg_exe("ffmpeg"), "-version"], capture_output=True, text=True, timeout=5)
         info["ffmpeg"] = r.stdout.split('\n')[0].split(' ')[2] if r.returncode == 0 else "Not found"
     except Exception:
         info["ffmpeg"] = "Not found"

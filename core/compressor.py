@@ -12,7 +12,49 @@ import logging
 import json
 from pathlib import Path
 
+from core.config import Config
+
 logger = logging.getLogger(__name__)
+
+
+def _get_ffmpeg_exe(name: str = "ffmpeg") -> str:
+    """Return the full path to an ffmpeg binary (ffmpeg or ffprobe).
+
+    Checks the user-configured ``ffmpeg_path`` folder first, then falls
+    back to the system PATH.
+    """
+    cfg = Config()
+    custom_dir = cfg.get("ffmpeg_path", "")
+    if custom_dir:
+        candidate = os.path.join(custom_dir, name)
+        # On Windows try with .exe
+        if os.name == "nt" and not os.path.isfile(candidate):
+            candidate_exe = candidate + ".exe"
+            if os.path.isfile(candidate_exe):
+                return candidate_exe
+        if os.path.isfile(candidate):
+            return candidate
+    # Fall back to system PATH
+    found = shutil.which(name)
+    if found:
+        return found
+    # Last resort: ask the OS where the binary lives (handles cases where
+    # shutil.which misses PATH entries added after process start)
+    try:
+        if os.name == "nt":
+            result = subprocess.run(
+                ["where", name], capture_output=True, text=True, timeout=5
+            )
+        else:
+            result = subprocess.run(
+                ["which", name], capture_output=True, text=True, timeout=5
+            )
+        first_line = result.stdout.strip().splitlines()[0] if result.returncode == 0 else ""
+        if first_line and os.path.isfile(first_line):
+            return first_line
+    except Exception:
+        pass
+    return name
 
 # ── Quality presets for video compression ──
 # Maps quality name -> (CRF for H.265, CRF for H.264, audio bitrate)
@@ -42,8 +84,11 @@ _COMPRESSED_MARKER = ".frostflow_compressed"
 # ───────────────────────── Availability checks ─────────────────────────
 
 def is_ffmpeg_available() -> bool:
-    """Return True if ffmpeg is found on PATH."""
-    return shutil.which("ffmpeg") is not None
+    """Return True if ffmpeg is reachable (custom path or system PATH)."""
+    exe = _get_ffmpeg_exe("ffmpeg")
+    if os.path.isfile(exe):
+        return True
+    return shutil.which(exe) is not None
 
 
 def is_pillow_available() -> bool:
@@ -77,7 +122,7 @@ def _require_pillow():
 def _probe_video(input_path: str) -> dict:
     """Use ffprobe to get video metadata (duration, resolution, codecs)."""
     cmd = [
-        "ffprobe", "-v", "quiet",
+        _get_ffmpeg_exe("ffprobe"), "-v", "quiet",
         "-print_format", "json",
         "-show_format", "-show_streams",
         str(input_path),
@@ -95,7 +140,7 @@ def _supports_hevc() -> bool:
     """Check if ffmpeg was built with libx265 / hevc_nvenc support."""
     try:
         result = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-encoders"],
+            [_get_ffmpeg_exe("ffmpeg"), "-hide_banner", "-encoders"],
             capture_output=True, text=True, timeout=10,
         )
         output = result.stdout + result.stderr
@@ -182,7 +227,7 @@ def compress_video(
 
     # Build ffmpeg command
     cmd = [
-        "ffmpeg", "-y", "-i", str(input_path),
+        _get_ffmpeg_exe("ffmpeg"), "-y", "-i", str(input_path),
         "-c:v", codec, "-crf", str(crf),
         *extra,
         "-c:a", "aac", "-b:a", audio_br,

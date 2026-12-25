@@ -17,6 +17,7 @@ DEFAULT_CONFIG = {
     "aimd_increase_rate": 2.0,    # 2x ramp (was 1.5 — reach max buffer in 3 iterations)
     "aimd_decrease_rate": 0.7,    # gentler decrease (was 0.6)
     "bandwidth_limit": 0,  # 0 = unlimited, otherwise bytes/sec
+    "auto_retry": False,   # auto-retry failed downloads
     "auto_categorize": True,
     "category_map": {
         "video": ["mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v"],
@@ -54,6 +55,9 @@ DEFAULT_CONFIG = {
     # ── Write-Ahead Buffer (SwarmEngine) ──
     "write_buffer_size": 134217728,  # 128MB write-ahead buffer pool (was 64MB)
     "flush_interval": 0.5,          # flush every 500ms (was 1s — smoother I/O)
+
+    # ── FFmpeg ──
+    "ffmpeg_path": "",               # custom ffmpeg folder (empty = use system PATH)
 
     # ── Compression ──
     "auto_compress": False,          # auto-compress after download
