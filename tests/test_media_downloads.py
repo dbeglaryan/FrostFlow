@@ -160,6 +160,17 @@ def test_merged_video_reports_and_records_the_real_file(app, faults, hls):
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize("track", ["s0_", "s1_"])
+def test_video_with_a_missing_piece_is_not_completed(app, faults, hls, track):
+    """yt-dlp leaves out pieces it cannot get unless it is told not to."""
+    url = add_hls(faults, hls, "h")
+    del faults.resources[max(p for p in faults.resources if f"/{track}" in p and p.endswith(".ts"))]
+    job = app.video(url, "bestvideo+bestaudio/best")
+    assert job.status == "failed" and app.files() == {}
+    assert not app.eel.named("download_completed")
+
+
+@needs_ffmpeg
 def test_two_merged_videos_with_one_title_both_survive(app, faults, hls):
     for k in ("h1", "h2"):
         app.video(add_hls(faults, hls, k), "bestvideo+bestaudio/best")

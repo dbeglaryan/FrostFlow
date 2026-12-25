@@ -254,7 +254,7 @@ def test_a_dialog_holds_the_focus_and_gives_it_back(page, name):
 def test_the_sidebar_moves_the_focus_to_the_page(page):
     page.focus("a.fr-nav-link[href='#history']")
     page.keyboard.press("Enter")
-    until(page, "document.activeElement.textContent === 'History'")
+    until(page, "document.activeElement.matches('h1') && document.activeElement.textContent === 'History'")
     assert page.locator(".fr-nav-link[aria-current=page]").inner_text() == "History"
     assert page.title().startswith("History")
     assert calls(page, "get_history") and calls(page, "get_download_stats")

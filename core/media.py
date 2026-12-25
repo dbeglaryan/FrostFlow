@@ -134,6 +134,7 @@ def turbo_opts():
         "noplaylist": True,
         "retries": 10,
         "fragment_retries": 10,
+        "skip_unavailable_fragments": False,  # or a video with a piece missing counts as finished
         # Keep False: a retry may pick another format under the same file name,
         # and continuing would join two different streams.
         "continuedl": False,
