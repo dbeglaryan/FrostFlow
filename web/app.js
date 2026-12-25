@@ -110,7 +110,9 @@ function previewSound() {
 
 // ── Download Control ──
 
-function startDownload() {
+// Only the Download button and Enter pass useHeaders. Clipboard, drop, history
+// and scheduled starts must never send headers typed for another site.
+function startDownload(useHeaders = false) {
     const input = document.getElementById("urlInput");
     const rawText = input.value.trim();
     if (!rawText) return;
@@ -127,8 +129,13 @@ function startDownload() {
     // Single URL — proceed as normal
     input.value = "";
     updateUrlHelper();
-    const headers = getCustomHeaders();
-    eel.trigger_download(rawText, Object.keys(headers).length > 0 ? headers : null);
+    const headers = useHeaders ? getCustomHeaders() : {};
+    const hasHeaders = Object.keys(headers).length > 0;
+    eel.trigger_download(rawText, hasHeaders ? headers : null);
+    if (hasHeaders) {
+        clearCustomHeaders();
+        showToast("Custom headers go with this download only and were cleared", "info");
+    }
 }
 
 // ── Download Type Icons ──
@@ -404,9 +411,13 @@ function download_error(downloadId, errorMsg, kind) {
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
                 Retry
             </button>
-            <button onclick="event.stopPropagation();copyToClipboard('${escapeHtml(errorMsg)}')" class="p-1 rounded hover:bg-white/5 text-gray-500" title="Copy error">
+            <button data-copy-error class="p-1 rounded hover:bg-white/5 text-gray-500" title="Copy error">
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
             </button>`;
+        actionsEl.querySelector("[data-copy-error]").addEventListener("click", (e) => {
+            e.stopPropagation();
+            copyToClipboard(errorMsg);
+        });
     }
 
     const dl = downloads.get(downloadId);
@@ -711,6 +722,7 @@ function load_settings(settings) {
     document.getElementById("settAutoCompress").checked = !!settings.auto_compress;
     const cookieEl = document.getElementById("settCookieFile");
     if (cookieEl) cookieEl.value = settings.cookie_file || "";
+    document.getElementById("settBrowserCookies").checked = !!settings.read_browser_cookies;
     const webhookEl = document.getElementById("settWebhookUrl");
     if (webhookEl) webhookEl.value = settings.webhook_url || "";
     const compressEl = document.getElementById("settCompressQuality");
@@ -743,7 +755,7 @@ function load_history(entries) {
                     ${new Date((entry.completed_at || 0) * 1000).toLocaleDateString()}
                 </p>
             </div>
-            <button onclick="redownload('${escapeHtml(entry.url)}')" class="p-1.5 rounded-lg hover:bg-white/5 text-gray-500 hover:text-omni-400 transition-colors" title="Download again">
+            <button data-link-action="redownload" data-link="${escapeHtml(entry.url)}" class="p-1.5 rounded-lg hover:bg-white/5 text-gray-500 hover:text-omni-400 transition-colors" title="Download again">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
             </button>
         </div>
@@ -918,15 +930,21 @@ function saveSettings() {
         auto_compress: document.getElementById("settAutoCompress").checked,
         compress_quality: (document.getElementById("settCompressQuality") || {}).value || "medium",
         cookie_file: (document.getElementById("settCookieFile") || {}).value || "",
+        read_browser_cookies: document.getElementById("settBrowserCookies").checked,
         webhook_url: (document.getElementById("settWebhookUrl") || {}).value || "",
         subtitle_lang: (document.getElementById("settSubtitleLang") || {}).value || "none",
         ffmpeg_path: (document.getElementById("settFfmpegPath") || {}).value || "",
     };
-    eel.save_settings(settings);
     const soundSel = document.getElementById("settSoundType");
     if (soundSel) localStorage.setItem('frostflow-sound-type', soundSel.value);
-    closeSettings();
-    showToast("Settings saved", "success");
+    eel.save_settings(settings)((refused) => {
+        if (refused.length > 0) {
+            showToast(`Not saved. Check: ${refused.map(k => k.replace(/_/g, " ")).join(", ")}`, "error");
+            return;
+        }
+        closeSettings();
+        showToast("Settings saved", "success");
+    });
 }
 
 // ── FFmpeg path ──
@@ -1275,11 +1293,29 @@ function formatSpeed(bps) {
     return `${val.toFixed(1)} ${units[Math.min(i, units.length - 1)]}`;
 }
 
+// Safe between tags and inside a quoted attribute. NOT safe inside onclick="...":
+// the browser turns &#39; back into ' before it reads the code. For values that
+// come from a web page use data-link-action and data-link instead.
 function escapeHtml(str) {
     const div = document.createElement("div");
     div.textContent = str;
-    return div.innerHTML;
+    return div.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
+
+function isWebLink(url) {
+    return /^https?:\/\//i.test(url || "");
+}
+
+const LINK_ACTIONS = {
+    redownload: (url) => redownload(url),
+    download: (url) => analyzerDownloadResource(url),
+    preview: (url) => { if (isWebLink(url)) window.open(url, "_blank", "noopener"); },
+};
+
+document.addEventListener("click", (e) => {
+    const el = e.target.closest("[data-link-action]");
+    if (el) LINK_ACTIONS[el.dataset.linkAction]?.(el.dataset.link);
+});
 
 // ── Speed Sparkline ──
 
@@ -1475,9 +1511,7 @@ function ctxPause() {
     if (_ctxDownloadId) pauseDownload(_ctxDownloadId);
 }
 function ctxRetry() {
-    if (_ctxDownloadUrl) {
-        eel.trigger_download(_ctxDownloadUrl);
-    }
+    if (_ctxDownloadId) retryDownload(_ctxDownloadId);
 }
 function ctxCancel() {
     if (_ctxDownloadId) cancelDownload(_ctxDownloadId);
@@ -1887,7 +1921,7 @@ function renderResourceCard(r) {
     return `
         <div class="scanner-card${selectedClass}" data-index="${idx}">
             <div class="scanner-card-checkbox" onclick="event.stopPropagation();toggleResourceSelect(${idx})">${checkSvg}</div>
-            <div class="scanner-thumb" onclick="window.open('${escapeHtml(r.url)}','_blank')" title="Preview in new tab">
+            <div class="scanner-thumb" data-link-action="preview" data-link="${escapeHtml(r.url)}" title="Preview in new tab">
                 ${thumbHtml}
                 ${previewTooltip}
             </div>
@@ -2468,6 +2502,13 @@ function removeHeaderRow(btn) {
     }
 }
 
+function clearCustomHeaders() {
+    document.querySelectorAll("#customHeaderRows > div").forEach((row, i) => {
+        if (i > 0) row.remove();
+        else row.querySelectorAll("input").forEach(input => { input.value = ""; });
+    });
+}
+
 function getCustomHeaders() {
     const headers = {};
     document.querySelectorAll("#customHeaderRows > div").forEach(row => {
@@ -2740,7 +2781,7 @@ function analysis_results(data) {
                 <td class="px-4 py-2.5 text-gray-400">${escapeHtml(r.label || "")}</td>
                 <td class="px-4 py-2.5 text-gray-500">${escapeHtml(r.source || "")}</td>
                 <td class="px-4 py-2.5 text-right">
-                    <button onclick="analyzerDownloadResource('${escapeHtml(r.url || "")}')" class="text-omni-400 hover:text-omni-300 transition-colors" title="Download">
+                    <button data-link-action="download" data-link="${escapeHtml(r.url || "")}" class="text-omni-400 hover:text-omni-300 transition-colors" title="Download">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                     </button>
                 </td>
@@ -2756,8 +2797,8 @@ function analysis_results(data) {
     if (players.length > 0) {
         plSec.classList.remove("hidden");
         plList.innerHTML = players.map(p => {
-            const directLink = p.direct_url
-                ? `<a href="${escapeHtml(p.direct_url)}" target="_blank" class="text-omni-400 hover:text-omni-300 text-[10px] underline mt-1 inline-block">Direct link</a>`
+            const directLink = isWebLink(p.direct_url)
+                ? `<a href="${escapeHtml(p.direct_url)}" target="_blank" rel="noopener noreferrer" class="text-omni-400 hover:text-omni-300 text-[10px] underline mt-1 inline-block">Direct link</a>`
                 : "";
             return `<div class="glass-card rounded-xl p-4">
                 <div class="flex items-center gap-2 mb-2">
@@ -2765,7 +2806,7 @@ function analysis_results(data) {
                 </div>
                 <p class="text-[11px] text-gray-400 font-mono truncate" title="${escapeHtml(p.embed_url || "")}">${escapeHtml(p.embed_url || "")}</p>
                 ${directLink}
-                ${p.embed_url ? `<button onclick="analyzerDownloadResource('${escapeHtml(p.direct_url || p.embed_url)}')" class="mt-2 text-xs text-omni-400 hover:text-omni-300 flex items-center gap-1">
+                ${p.embed_url ? `<button data-link-action="download" data-link="${escapeHtml(p.direct_url || p.embed_url)}" class="mt-2 text-xs text-omni-400 hover:text-omni-300 flex items-center gap-1">
                     <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                     Download
                 </button>` : ""}

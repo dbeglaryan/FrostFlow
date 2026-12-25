@@ -1455,7 +1455,7 @@
                         placeholder="Paste any URL — files, YouTube, social media, torrents..."
                         class="w-full bg-surface-900/80 border border-white/5 rounded-xl px-4 py-3.5 text-sm
                                focus:outline-none glow-input transition-all placeholder-gray-600"
-                        onkeydown="if(event.key==='Enter')startDownload()"
+                        onkeydown="if(event.key==='Enter')startDownload(true)"
                         oninput="updateUrlHelper()">
                     <div id="urlAnalysis" class="hidden absolute left-0 right-0 top-full mt-2 glass rounded-xl p-3 z-10 text-xs">
                     </div>
@@ -1475,7 +1475,7 @@
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/></svg>
                     ANALYZE
                 </button>
-                <button onclick="startDownload()" class="has-tooltip btn-primary text-surface-900 font-bold py-3.5 px-7 rounded-xl flex items-center gap-2 text-sm whitespace-nowrap">
+                <button onclick="startDownload(true)" class="has-tooltip btn-primary text-surface-900 font-bold py-3.5 px-7 rounded-xl flex items-center gap-2 text-sm whitespace-nowrap">
                     <span class="tooltip-text">Download the URL directly</span>
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                     DOWNLOAD
@@ -1756,6 +1756,16 @@
                         <input type="text" id="settCookieFile" placeholder="Path to cookies.txt file"
                             class="w-full bg-surface-900 border border-white/5 rounded-lg px-3 py-2 text-sm focus:outline-none glow-input">
                         <p class="text-[10px] text-gray-600 mt-1">Required for Instagram, Twitter, Facebook and other login-protected sites</p>
+                        <div class="flex items-center justify-between mt-3">
+                            <div>
+                                <label class="text-sm font-medium" for="settBrowserCookies">Use my browser's logins</label>
+                                <p class="text-[10px] text-gray-500">Off by default. When on, video downloads read the cookies of an installed browser.</p>
+                            </div>
+                            <label class="relative inline-flex items-center cursor-pointer">
+                                <input type="checkbox" id="settBrowserCookies" class="sr-only peer">
+                                <div class="w-9 h-5 bg-surface-900 rounded-full peer peer-checked:bg-omni-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                            </label>
+                        </div>
                     </div>
                     <div>
                         <label class="block text-xs font-medium text-gray-400 mb-1.5">Subtitle Language</label>

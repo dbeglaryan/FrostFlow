@@ -17,7 +17,8 @@ from core.state_manager import StateManager
 from core.extractors import is_video_site
 from core.media_files import MediaWorkdir, clean_stale_workdirs
 from core.utils import (get_category_folder, format_size, auto_organize_path, build_subfolder_from_rule,
-                        move_no_replace)
+                        host_port, move_no_replace, redact_log_record, strip_login)
+from core import window_guard
 
 # ── Logging ──
 logging.basicConfig(
@@ -25,10 +26,13 @@ logging.basicConfig(
     format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
     datefmt="%H:%M:%S",
 )
+for _handler in logging.getLogger().handlers:
+    _handler.addFilter(redact_log_record)
 log = logging.getLogger("frostflow.main")
 
 # ── Globals ──
 eel.init("web")
+window_guard.install()
 cfg = Config().load()
 
 # Registry of active download engines for pause/resume/cancel
@@ -93,6 +97,7 @@ def _run_post_hooks(filepath, url, file_hash=None, file_size=0, speed=0, duratio
     import fnmatch, subprocess, shlex
     from urllib.parse import urlparse
 
+    url = strip_login(url or "")
     filename = os.path.basename(filepath) if filepath else ""
 
     # Post-download shell hooks
@@ -1492,8 +1497,8 @@ def get_settings():
         "auto_categorize": cfg.get("auto_categorize"),
         "checksum_verify": cfg.get("checksum_verify"),
         "cookie_file": cfg.get("cookie_file") or "",
+        "read_browser_cookies": cfg.get("read_browser_cookies"),
         "webhook_url": cfg.get("webhook_url", ""),
-        "post_download_hooks": cfg.get("post_download_hooks", []),
         "auto_retry": cfg.get("auto_retry", False),
         "max_retries": cfg.get("max_retries", 5),
         "ffmpeg_path": cfg.get("ffmpeg_path", ""),
@@ -1505,10 +1510,10 @@ def get_settings():
 
 @eel.expose
 def save_settings(settings):
-    for key, value in settings.items():
-        cfg.set(key, value)
-    cfg.save()
-    log.info("Settings saved")
+    """Save what the window may change. Returns the refused keys, empty when saved."""
+    refused = cfg.save_from_window(settings)
+    log.info(f"Settings refused: {refused}" if refused else "Settings saved")
+    return refused
 
 
 @eel.expose
@@ -2637,7 +2642,7 @@ def check_duplicate(url, filename=""):
         loop.close()
 
     for h in history:
-        if h.get("url") == url or (filename and h.get("filename") == filename):
+        if h.get("url") == strip_login(url) or (filename and h.get("filename") == filename):
             eel.duplicate_detected(url, h.get("filename", ""), h.get("completed_at", 0))()
             return True
     return False
@@ -2777,12 +2782,11 @@ def get_download_stats():
     peak_speed = max(speeds) if speeds else 0
 
     # Top domains
-    from urllib.parse import urlparse
     from collections import Counter
     domains = Counter()
     for h in history:
         try:
-            domain = urlparse(h.get("url", "")).netloc.replace("www.", "")
+            domain = host_port(h.get("url", "")).replace("www.", "")
             if domain:
                 domains[domain] += 1
         except Exception:
