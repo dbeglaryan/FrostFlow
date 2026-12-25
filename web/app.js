@@ -176,7 +176,7 @@ function add_download_card(downloadId, filename, url, fileSize, canPause = true)
         return;
     }
 
-    const sizeText = fileSize > 0 ? formatSize(fileSize) : "Connecting...";
+    const sizeText = fileSize > 0 ? formatSize(fileSize) : "";
     const typeIcon = getTypeIcon(filename);
 
     const card = document.createElement("div");
@@ -272,7 +272,7 @@ function update_progress(data) {
 
         // Track bytes for session total
         if (data.downloaded && data.downloaded > (dl.lastDownloaded || 0)) {
-            sessionTotalBytes += (data.downloaded - (dl.lastDownloaded || 0));
+            if (!_restoringJobs) sessionTotalBytes += (data.downloaded - (dl.lastDownloaded || 0));
             dl.lastDownloaded = data.downloaded;
         }
 
@@ -1326,6 +1326,7 @@ function toggleQueuePanel() {
 }
 
 function updateQueuePanel() {
+    updateDownloadsTabBadge();
     let queued = 0, active = 0, completed = 0;
     downloads.forEach(dl => {
         if (dl.status === "downloading") active++;

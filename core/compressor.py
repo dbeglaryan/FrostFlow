@@ -65,6 +65,7 @@ def _get_ffmpeg_exe(name: str = "ffmpeg") -> str:
 
 # ── Quality presets for video compression ──
 # Maps quality name -> (CRF for H.265, CRF for H.264)
+
 VIDEO_QUALITY_PRESETS = {
     "low":    (32, 30),
     "medium": (26, 23),

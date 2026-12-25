@@ -120,6 +120,24 @@ def test_an_option_that_cannot_work_is_refused(cli, capsys, args, monkeypatch):
     assert "SECRET" not in "".join(capsys.readouterr())
 
 
+def test_ctrl_c_keeps_the_part_and_the_same_command_continues(cli, faults, tmp_path):
+    import _thread
+    import threading
+    body = random_bytes(4 * MB)
+    res = faults.add("/c.bin", body, rate=400_000)
+    command = ["download", faults.url("/c.bin"), "-q", "-c", "4", "-o", "out"]
+
+    def press():
+        wait_for(lambda: res.sent > MB)
+        _thread.interrupt_main()
+    threading.Thread(target=press, daemon=True).start()
+    assert cli(*command) == 1
+    assert [p.name for p in (tmp_path / "out").iterdir()] == ["c.bin.frostflow.part"]
+    res.rate, before = 0, res.sent
+    assert cli(*command) == 0
+    assert (tmp_path / "out" / "c.bin").read_bytes() == body and res.sent - before < 3.3 * MB
+
+
 # ── video sites ──
 
 @pytest.fixture
