@@ -1,6 +1,5 @@
 """Shared fixtures for the Frostflow test suite."""
 
-import asyncio
 import importlib
 import json
 import os
@@ -84,6 +83,7 @@ def isolated_state(tmp_path_factory, monkeypatch):
 
     def reset():
         config.Config._instance = None
+        state_manager.close_db()
         state_manager.StateManager._instance = None
         scheduler.DownloadScheduler._instance = None
     reset()
@@ -101,7 +101,6 @@ def faults():
 def settings(tmp_path):
     """Write settings to disk, because each engine reloads them from there."""
     from core import config
-    from core.state_manager import StateManager
     values = {"download_dir": str(tmp_path / "dl"), "max_connections_per_download": 4,
               "retry_base_delay": 0.02, "max_retries": 2, "connect_timeout": 5,
               "stall_timeout": 5, "flush_interval": 0.05}
@@ -113,9 +112,6 @@ def settings(tmp_path):
             json.dump(values, f)
         return config.Config().load()
     apply()
-    # Parallel first use can fail with "database is locked". Create the database here,
-    # so that cannot make unrelated tests fail at random.
-    asyncio.run(StateManager().init_db())
     return apply
 
 

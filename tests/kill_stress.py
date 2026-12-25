@@ -28,7 +28,7 @@ import core.config, core.state_manager
 core.state_manager.DB_PATH = sys.argv[2]
 core.config.CONFIG_PATH = sys.argv[2] + ".none"
 from core.engine import SwarmEngine
-asyncio.run(SwarmEngine(sys.argv[3], sys.argv[4], 8).execute())
+asyncio.run(SwarmEngine(sys.argv[3], sys.argv[4], 8, "card").execute())
 """
 
 

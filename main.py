@@ -56,7 +56,8 @@ def _run_state(call):
     async def work():
         state = StateManager()
         await state.init_db()
-        return await call(state)
+        result = call(state)
+        return await result if asyncio.iscoroutine(result) else result
     return gevent.get_hub().threadpool.apply(asyncio.run, (work(),))
 
 

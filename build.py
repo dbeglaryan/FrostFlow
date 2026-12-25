@@ -45,7 +45,6 @@ def build():
         "--hidden-import=eel",
         "--hidden-import=bottle",
         "--hidden-import=aiohttp",
-        "--hidden-import=aiosqlite",
         "--hidden-import=yt_dlp",
         "--hidden-import=PIL",
         "--hidden-import=bs4",

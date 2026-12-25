@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
+import time
 
 import pytest
 
@@ -15,7 +16,7 @@ import core.state_manager
 from core.algorithm import WriteAheadBuffer
 from core.engine import DownloadError, SwarmEngine, discard_download
 from core.state_manager import StateManager
-from tests.fault_server import Drop, one_file, random_bytes, sha
+from tests.fault_server import Drop, Status, one_file, random_bytes, sha
 
 MB = 1024 * 1024
 PART = ".frostflow.part"
@@ -34,8 +35,13 @@ def files(folder):
     return sorted(p.name for p in folder.iterdir())
 
 
-async def run(url, dest, connections=4, **attrs):
-    engine = SwarmEngine(url, str(dest), connections)
+def card(url):
+    """A download continues only under its own id, so give each link one."""
+    return "id of " + url
+
+
+async def run(url, dest, connections=4, download_id=None, **attrs):
+    engine = SwarmEngine(url, str(dest), connections, download_id or card(url))
     for k, v in attrs.items():
         setattr(engine, k, v)
     await engine.execute()
@@ -44,7 +50,7 @@ async def run(url, dest, connections=4, **attrs):
 
 async def run_until(url, dest, fraction, connections=4, stop="pause"):
     """Start, then pause or cancel once this fraction has arrived."""
-    engine = SwarmEngine(url, str(dest), connections)
+    engine = SwarmEngine(url, str(dest), connections, card(url))
     task = asyncio.create_task(engine.execute())
     while not task.done() and engine._downloaded_bytes < fraction * max(engine.file_size, 1):
         await asyncio.sleep(0.02)
@@ -80,7 +86,7 @@ CHILD = textwrap.dedent("""
         WriteAheadBuffer._write_batch = slow
     if die_after:
         threading.Timer(die_after, lambda: os._exit(9)).start()
-    asyncio.run(SwarmEngine(url, dest, 8).execute())
+    asyncio.run(SwarmEngine(url, dest, 8, "card").execute())
     os._exit(0)
 """)
 
@@ -343,7 +349,7 @@ async def test_partial_from_an_older_version_is_not_resumed_or_deleted(box):
         (box / "old.zip").write_bytes(b"\0" * 2 * MB)
         state = StateManager()
         await state.init_db()
-        await state.create_download("old1", url, "old.zip", str(box / "old.zip"), 2 * MB, 1, True,
+        await state.create_download(card(url), url, "old.zip", str(box / "old.zip"), 2 * MB, 1, True,
                                     server.etag, server.last_modified)
         engine = await run(url, box)
         assert_intact(engine, server)
@@ -355,9 +361,9 @@ async def test_same_url_twice_at_once_gives_two_good_files(box):
     with one_file(random_bytes(8 * MB)) as server:
         server.rate = 1 * MB
         url = server.base + "/twice.bin"
-        first = asyncio.create_task(run(url, box, download_id="same-id"))
+        first = asyncio.create_task(run(url, box, download_id="one"))
         await asyncio.sleep(1)
-        second = asyncio.create_task(run(url, box, download_id="same-id"))
+        second = asyncio.create_task(run(url, box, download_id="two"))
         for engine in await asyncio.gather(first, second):
             assert_intact(engine, server)
         assert files(box) == ["twice (1).bin", "twice.bin"]
@@ -445,19 +451,18 @@ async def test_login_page_is_not_saved_as_a_zip(box, length):
 
 # ── Pause, resume and other processes ──
 
-async def test_new_card_can_pause_and_cancel_what_it_resumed(box):
-    """Retry in the window makes a new id. The row must follow it."""
+async def test_a_resumed_download_can_be_paused_and_cancelled(box):
     with one_file(random_bytes(8 * MB)) as server:
         server.rate = 0.7 * MB
         url = server.base + "/a.zip"
         await run_until(url, box, 0.3)
-        engine = SwarmEngine(url, str(box), 4, download_id="new-card")
+        engine = SwarmEngine(url, str(box), 4, card(url))
         task = asyncio.create_task(engine.execute())
         await asyncio.sleep(1)
         engine.pause()
         await task
-        assert (await StateManager().get_download("new-card"))["status"] == "paused"
-        await discard_download("new-card")  # what cancel_download does for a paused download
+        assert (await StateManager().get_download(card(url)))["status"] == "paused"
+        await discard_download(card(url))  # what cancel_download does for a paused download
         assert files(box) == []
         assert await StateManager().get_all_downloads() == []
 
@@ -525,3 +530,107 @@ async def test_part_file_replaced_by_another_process_is_not_published(box, monke
         with pytest.raises(DownloadError, match="Another FrostFlow"):
             await run(server.base + "/x.bin", box)
         assert files(box) == ["x.bin" + PART]  # not ours, so not published and not deleted
+
+
+# ── A stop works at once, whatever the engine is waiting for ──
+
+@pytest.mark.parametrize("stop,status,left", [("pause", "paused", ["w.zip" + PART]), ("cancel", "cancelled", [])])
+async def test_a_stop_does_not_wait_for_retry_after(box, stop, status, left):
+    with one_file(random_bytes(4 * MB)) as server:
+        server.faults.extend([Status(429, retry_after=60)] * 50)
+        engine = SwarmEngine(server.base + "/w.zip", str(box), 4)
+        task = asyncio.create_task(engine.execute())
+        while not server.data_gets:
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.3)
+        started = time.monotonic()
+        getattr(engine, stop)()
+        assert await task == status
+        assert time.monotonic() - started < 1
+        assert files(box) == left
+
+
+async def test_pause_of_a_silent_server_keeps_every_byte_received(box):
+    with one_file(random_bytes(4 * MB)) as server:
+        server.hold_after = 300_000
+        url = server.base + "/s.zip"
+        engine = SwarmEngine(url, str(box), 4, card(url))
+        task = asyncio.create_task(engine.execute())
+        while sum(w.downloaded for w in engine.workers) < 4 * 300_000:
+            await asyncio.sleep(0.02)
+        started = time.monotonic()
+        engine.pause()
+        assert await task == "paused" and time.monotonic() - started < 1
+        row = await StateManager().get_download(engine.download_id)
+        assert row["downloaded_bytes"] == 4 * 300_000
+        server.hold_after = None
+        server.release.set()
+        old = len(server.data_gets)
+        assert_intact(await run(url, box), server)
+        assert sum(r.sent for r in server.data_gets[old:]) == 4 * MB - 4 * 300_000
+
+
+@pytest.mark.parametrize("stop,status", [("pause", "paused"), ("cancel", "cancelled")])
+async def test_stop_while_hashing(box, monkeypatch, stop, status):
+    import core.engine
+    real, started = core.engine.compute_file_hash, []
+
+    def slow(path, algorithm, size, should_stop):
+        started.append(path)
+
+        def wait():
+            time.sleep(0.05)
+            return should_stop()
+        return real(path, algorithm, 4096, wait)
+    monkeypatch.setattr(core.engine, "compute_file_hash", slow)
+    with one_file(random_bytes(4 * MB)) as server:
+        url = server.base + "/h.zip"
+        engine = SwarmEngine(url, str(box), 4, card(url))
+        task = asyncio.create_task(engine.execute())
+        while not started:
+            await asyncio.sleep(0.02)
+        getattr(engine, stop)()
+        assert await asyncio.wait_for(task, 2) == status
+        monkeypatch.setattr(core.engine, "compute_file_hash", real)
+        if stop == "cancel":
+            assert files(box) == []
+        else:
+            before = server.sent
+            assert_intact(await run(url, box), server)
+            assert server.sent == before  # every byte was already here
+
+
+async def test_stop_before_the_start(box):
+    with one_file(random_bytes(MB)) as server:
+        engine = SwarmEngine(server.base + "/n.zip", str(box), 4)
+        engine.cancel()
+        assert await engine.execute() == "cancelled" and files(box) == []
+
+
+async def test_stopping_the_program_keeps_the_part_file(box):
+    """Ctrl+C cancels the task that awaits execute()."""
+    with one_file(random_bytes(4 * MB)) as server:
+        server.rate = 0.3 * MB
+        url = server.base + "/c.zip"
+        engine = SwarmEngine(url, str(box), 4, card(url))
+        task = asyncio.create_task(engine.execute())
+        while engine._downloaded_bytes < MB:
+            await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        row = await StateManager().get_download(engine.download_id)
+        assert row["status"] == "paused" and row["downloaded_bytes"] >= MB * 0.9
+        server.rate = 0
+        assert_intact(await run(url, box), server)
+
+
+def test_a_server_cannot_ask_for_an_endless_wait():
+    from types import SimpleNamespace
+    from core.engine import _parse_retry_after
+
+    def wait(**headers):
+        return _parse_retry_after(SimpleNamespace(headers={k.replace("_", "-"): v for k, v in headers.items()}))
+    assert wait(Retry_After="86400") == 120 and wait(Retry_After="3") == 3 and wait(Retry_After="-5") == 0
+    assert wait(X_RateLimit_Reset=str(time.time() + 9e9)) == 120
+    assert wait() is None and wait(Retry_After="nan") is None and wait(Retry_After="soon") is None

@@ -307,7 +307,7 @@ frostflow config set auto_compress true
 | Language | Python 3.10+ |
 | GUI Framework | Eel (Chrome/Edge webview) |
 | HTTP Engine | aiohttp (async, connection pooling) |
-| Database | aiosqlite (WAL mode, async) |
+| Database | SQLite (WAL mode) |
 | Video Extraction | yt-dlp |
 | HTML Parsing | BeautifulSoup4 |
 | CLI Output | Rich (progress bars, tables, panels) |

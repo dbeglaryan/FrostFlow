@@ -46,6 +46,22 @@ def format_eta(seconds):
     return f"{h}h {m}m"
 
 
+def strip_login(text):
+    """Remove 'user:password@' from a link, or from every link inside a message."""
+    return re.sub(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/?#\s]*@", r"\1", text)
+
+
+def host_port(url):
+    """Host and port of a URL, never the login."""
+    return urlparse(strip_login(url)).netloc
+
+
+def redact_log_record(record):
+    """logging filter: keep logins out of the log."""
+    record.msg, record.args = strip_login(record.getMessage()), ()
+    return True
+
+
 def sanitize_filename(name):
     name = unquote(name)
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
@@ -192,13 +208,13 @@ def generate_download_id(url):
     return hashlib.sha256(f"{url}:{time.time()}".encode()).hexdigest()[:16]
 
 
-def compute_file_hash(filepath, algorithm="sha256", chunk_size=1048576):
+def compute_file_hash(filepath, algorithm="sha256", chunk_size=1048576, should_stop=None):
+    """Hex digest of a file, or None if should_stop() became true on the way."""
     h = hashlib.new(algorithm)
     with open(filepath, "rb") as f:
-        while True:
-            data = f.read(chunk_size)
-            if not data:
-                break
+        while data := f.read(chunk_size):
+            if should_stop and should_stop():
+                return None
             h.update(data)
     return h.hexdigest()
 
@@ -212,7 +228,7 @@ def auto_organize_path(url):
         https://archive.org/details/item123/file.zip -> archive.org/details/item123
     """
     parsed = urlparse(url)
-    domain = parsed.netloc
+    domain = host_port(url)
 
     # Strip common prefixes from domain
     for prefix in ("www.", "cdn.", "dl.", "download.", "files.", "static.", "media."):
@@ -268,7 +284,7 @@ def build_subfolder_from_rule(url, rule):
     import time as _time
     parsed = urlparse(url)
 
-    domain = parsed.netloc
+    domain = host_port(url)
     for prefix in ("www.", "cdn.", "dl.", "download.", "files.", "static.", "media."):
         if domain.startswith(prefix):
             domain = domain[len(prefix):]

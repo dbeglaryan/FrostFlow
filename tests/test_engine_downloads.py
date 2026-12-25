@@ -19,7 +19,7 @@ MB = 1 << 20
 
 
 async def fetch(url):
-    engine = SwarmEngine(url)
+    engine = SwarmEngine(url, download_id="card")
     await asyncio.wait_for(engine.execute(), 30)
     return engine
 
@@ -126,6 +126,7 @@ async def test_gives_up_after_max_retries(faults, settings):
 
 def half_done(url, path, body, etag='"v1"', last_modified="Tue, 01 Dec 2026 00:00:00 GMT"):
     """The state a stopped download leaves: two chunks, half of each on disk."""
+    state_manager.StateManager().init_db_sync()
     size, half, quarter = len(body), len(body) // 2, len(body) // 4
     part = f"{path}.frostflow.part"
     with open(part, "wb") as f:
@@ -137,10 +138,10 @@ def half_done(url, path, body, etag='"v1"', last_modified="Tue, 01 Dec 2026 00:0
     with sqlite3.connect(state_manager.DB_PATH) as db:
         db.execute("INSERT INTO downloads (id, url, filename, filepath, file_size, downloaded_bytes, status,"
                    " supports_range, etag, last_modified, created_at, updated_at)"
-                   " VALUES ('old', ?, ?, ?, ?, ?, 'paused', 1, ?, ?, ?, ?)",
+                   " VALUES ('card', ?, ?, ?, ?, ?, 'paused', 1, ?, ?, ?, ?)",
                    (url, os.path.basename(path), part, size, half, etag, last_modified, now, now))
         db.executemany("INSERT INTO chunks (download_id, chunk_index, start_byte, end_byte, downloaded_bytes,"
-                       " status, updated_at) VALUES ('old', ?, ?, ?, ?, 'downloading', ?)",
+                       " status, updated_at) VALUES ('card', ?, ?, ?, ?, 'downloading', ?)",
                        [(0, 0, half - 1, quarter, now), (1, half, size - 1, quarter, now)])
 
 
@@ -164,7 +165,7 @@ async def test_changed_etag_starts_again(faults, settings, tmp_path):
 async def test_pause_then_resume(faults, settings):
     body = random_bytes(4 * MB)
     res = faults.add("/a.bin", body, hold_after=300_000)
-    engine = SwarmEngine(faults.url("/a.bin"))
+    engine = SwarmEngine(faults.url("/a.bin"), download_id="card")
     job = asyncio.create_task(engine.execute())
     await until(lambda: faults.bytes_sent("/a.bin") >= 4 * 300_000)
     engine.pause()
