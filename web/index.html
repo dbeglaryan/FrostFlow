@@ -1901,6 +1901,10 @@
                 </button>
             </div>
             <p id="socialActionUrl" class="text-[11px] text-gray-500 truncate mb-4" title=""></p>
+            <label id="socialApplyAllBox" class="hidden flex items-center gap-2 mb-3 text-xs cursor-pointer">
+                <input type="checkbox" id="socialApplyAll" class="w-4 h-4 rounded">
+                <span id="socialApplyAllText"></span>
+            </label>
             <div class="flex gap-3">
                 <button onclick="socialDownloadVideo()" class="flex-1 btn-primary text-surface-900 font-bold py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 text-xs">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
@@ -2452,6 +2456,7 @@
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
                         Schedule Download
                     </button>
+                    <p class="text-[10px] text-gray-500">FrostFlow must be open at that time. If it is closed, the download is listed as missed.</p>
                 </div>
             </div>
 

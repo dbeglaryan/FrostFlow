@@ -39,6 +39,7 @@ def _connect():
                 raise
             time.sleep(0.05)
     conn.execute("PRAGMA synchronous=NORMAL")
+    _create_tables(conn)
     return conn
 
 
@@ -49,6 +50,88 @@ def close_db():
         if _conn is not None:
             _conn.close()
         _conn = _conn_path = None
+
+
+def _create_tables(db):
+    """Also cleans what older versions saved. Runs once for each connection."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS downloads (
+            id TEXT PRIMARY KEY,
+            url TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            filepath TEXT NOT NULL,
+            file_size INTEGER DEFAULT 0,
+            downloaded_bytes INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'pending',
+            priority INTEGER DEFAULT 0,
+            connections INTEGER DEFAULT 16,
+            supports_range INTEGER DEFAULT 1,
+            etag TEXT,
+            last_modified TEXT,
+            checksum TEXT,
+            checksum_algo TEXT,
+            error_message TEXT,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            completed_at REAL,
+            metadata TEXT DEFAULT '{}'
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            download_id TEXT NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            start_byte INTEGER NOT NULL,
+            end_byte INTEGER NOT NULL,
+            downloaded_bytes INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'pending',
+            retries INTEGER DEFAULT 0,
+            avg_speed REAL DEFAULT 0,
+            last_error TEXT,
+            updated_at REAL NOT NULL,
+            FOREIGN KEY (download_id) REFERENCES downloads(id) ON DELETE CASCADE,
+            UNIQUE(download_id, chunk_index)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            url TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            file_size INTEGER,
+            duration REAL,
+            avg_speed REAL,
+            completed_at REAL NOT NULL
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS jobs (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            url TEXT NOT NULL,
+            args TEXT NOT NULL DEFAULT '{}',
+            title TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL,
+            error TEXT,
+            owner TEXT,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_downloads_status ON downloads(status)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_chunks_download ON chunks(download_id)")
+    # Older versions saved links with their login. Remove it, from the free pages too.
+    db.execute("PRAGMA secure_delete=ON")
+    cleaned = 0
+    for table in ("downloads", "history"):
+        rows = db.execute(f"SELECT id, url FROM {table} WHERE url LIKE '%://%@%'").fetchall()
+        changes = [(strip_login(url), row_id) for row_id, url in rows if strip_login(url) != url]
+        db.executemany(f"UPDATE {table} SET url = ? WHERE id = ?", changes)
+        cleaned += len(changes)
+    db.commit()
+    if cleaned:
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
 @contextmanager
@@ -80,88 +163,8 @@ class StateManager:
         self.init_db_sync()
 
     def init_db_sync(self):
-        if self._initialized:
-            return
-        with _open_db() as db:
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS downloads (
-                    id TEXT PRIMARY KEY,
-                    url TEXT NOT NULL,
-                    filename TEXT NOT NULL,
-                    filepath TEXT NOT NULL,
-                    file_size INTEGER DEFAULT 0,
-                    downloaded_bytes INTEGER DEFAULT 0,
-                    status TEXT DEFAULT 'pending',
-                    priority INTEGER DEFAULT 0,
-                    connections INTEGER DEFAULT 16,
-                    supports_range INTEGER DEFAULT 1,
-                    etag TEXT,
-                    last_modified TEXT,
-                    checksum TEXT,
-                    checksum_algo TEXT,
-                    error_message TEXT,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL,
-                    completed_at REAL,
-                    metadata TEXT DEFAULT '{}'
-                )
-            """)
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS chunks (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    download_id TEXT NOT NULL,
-                    chunk_index INTEGER NOT NULL,
-                    start_byte INTEGER NOT NULL,
-                    end_byte INTEGER NOT NULL,
-                    downloaded_bytes INTEGER DEFAULT 0,
-                    status TEXT DEFAULT 'pending',
-                    retries INTEGER DEFAULT 0,
-                    avg_speed REAL DEFAULT 0,
-                    last_error TEXT,
-                    updated_at REAL NOT NULL,
-                    FOREIGN KEY (download_id) REFERENCES downloads(id) ON DELETE CASCADE,
-                    UNIQUE(download_id, chunk_index)
-                )
-            """)
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS history (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    url TEXT NOT NULL,
-                    filename TEXT NOT NULL,
-                    file_size INTEGER,
-                    duration REAL,
-                    avg_speed REAL,
-                    completed_at REAL NOT NULL
-                )
-            """)
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS jobs (
-                    id TEXT PRIMARY KEY,
-                    kind TEXT NOT NULL,
-                    url TEXT NOT NULL,
-                    args TEXT NOT NULL DEFAULT '{}',
-                    title TEXT NOT NULL DEFAULT '',
-                    status TEXT NOT NULL,
-                    error TEXT,
-                    owner TEXT,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL
-                )
-            """)
-            db.execute("CREATE INDEX IF NOT EXISTS idx_downloads_status ON downloads(status)")
-            db.execute("CREATE INDEX IF NOT EXISTS idx_chunks_download ON chunks(download_id)")
-            # Older versions saved links with their login. Remove it, from the free pages too.
-            db.execute("PRAGMA secure_delete=ON")
-            cleaned = 0
-            for table in ("downloads", "history"):
-                rows = db.execute(f"SELECT id, url FROM {table} WHERE url LIKE '%://%@%'").fetchall()
-                changes = [(strip_login(url), row_id) for row_id, url in rows if strip_login(url) != url]
-                db.executemany(f"UPDATE {table} SET url = ? WHERE id = ?", changes)
-                cleaned += len(changes)
-        if cleaned:
-            with _open_db() as db:
-                db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        self._initialized = True
+        with _open_db():
+            self._initialized = True
 
     # ── Download CRUD ──
 
@@ -346,6 +349,9 @@ class StateManager:
             """, (url, filename, file_size, duration, avg_speed, time.time()))
 
     async def get_history(self, limit=50):
+        return self.get_history_sync(limit)
+
+    def get_history_sync(self, limit=50):
         with _open_db() as db:
             rows = db.execute("""
                 SELECT * FROM history ORDER BY completed_at DESC LIMIT ?

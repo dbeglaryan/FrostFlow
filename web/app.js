@@ -1,7 +1,6 @@
 // ── State ──
 const downloads = new Map();
 let currentTab = "downloads";
-let _formatPickerUrl = "";
 let peakSpeed = 0;
 let clipboardMonitorActive = false;
 let clipboardInterval = null;
@@ -122,6 +121,10 @@ function startDownload(useHeaders = false) {
 
     if (lines.length > 1) {
         // Multiple URLs detected — show batch modal
+        if (useHeaders && Object.keys(getCustomHeaders()).length > 0) {
+            clearCustomHeaders();  // or they would go out with the next link, maybe to another site
+            showToast("Custom headers work with a single link only, so they were cleared", "warning");
+        }
         showBatchModal(lines);
         return;
     }
@@ -197,7 +200,7 @@ function add_download_card(downloadId, filename, url, fileSize, canPause = true)
                 <button onclick="event.stopPropagation();pauseDownload('${downloadId}')" class="p-1.5 rounded-lg hover:bg-white/5 transition-colors" title="Pause" id="pauseBtn-${downloadId}"${canPause ? "" : ' style="display:none"'}>
                     <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 9v6m4-6v6m7-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                 </button>
-                <button onclick="event.stopPropagation();cancelDownload('${downloadId}')" class="p-1.5 rounded-lg hover:bg-white/5 transition-colors" title="Cancel">
+                <button onclick="event.stopPropagation();cancelDownload('${downloadId}')" class="p-1.5 rounded-lg hover:bg-white/5 transition-colors" title="Cancel" id="cancelBtn-${downloadId}">
                     <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
                 </button>
             </div>
@@ -257,6 +260,11 @@ function update_progress(data) {
     if (!id) return;
 
     const dl = downloads.get(id);
+    // A late tick must not bring a stopped card back to life
+    if (dl && data.status === "downloading") {
+        if (dl.stopping || ["completed", "cancelled", "error"].includes(dl.status)) return;
+        if (dl.status !== "downloading") setCardRunning(id);
+    }
     if (dl) {
         dl.percent = data.percent;
         dl.speed = data.speed || 0;
@@ -306,8 +314,67 @@ function update_progress(data) {
     updateGlobalStats();
 }
 
+const PAUSE_ICON = '<svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 9v6m4-6v6m7-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>';
+
+// A finished or cancelled card has nothing left to pause or cancel
+function hideCardButtons(id) {
+    for (const prefix of ["pauseBtn", "cancelBtn"]) {
+        const button = document.getElementById(`${prefix}-${id}`);
+        if (button) button.style.display = "none";
+    }
+}
+
+// Put a card into the running or queued look, from whatever state it was in
+function setCardRunning(id, label = "Downloading", state = "downloading") {
+    const set = (prefix, fn) => { const el = document.getElementById(`${prefix}-${id}`); if (el) fn(el); };
+    set("dl", el => { el.style.opacity = ""; el.setAttribute("data-status", state); });
+    set("dot", el => { el.className = `status-dot ${state === "queued" ? "queued" : "active"} flex-shrink-0`; });
+    set("status", el => { el.textContent = label; el.className = "font-medium text-omni-400"; el.title = ""; });
+    set("bar", el => { el.style.animation = ""; el.style.background = ""; });
+    set("actions", el => { el.innerHTML = ""; });
+    const dl = downloads.get(id);
+    set("cancelBtn", el => { el.style.display = ""; });
+    set("pauseBtn", el => {
+        el.style.display = dl && dl.canPause ? "" : "none";
+        el.title = "Pause";
+        el.onclick = (e) => { e.stopPropagation(); pauseDownload(id); };
+        el.innerHTML = PAUSE_ICON;
+    });
+    if (dl) { dl.status = state; dl.stopping = false; }
+}
+
+eel.expose(download_running);
+function download_running(id) {
+    setCardRunning(id);
+    updateGlobalStats();
+    updateQueuePanel();
+    updateDownloadsTabBadge();
+}
+
+eel.expose(download_queued);
+function download_queued(id) {
+    setCardRunning(id, "Queued", "queued");
+    updateGlobalStats();
+    updateQueuePanel();
+}
+
+eel.expose(download_cancelled);
+function download_cancelled(id) {
+    const card = document.getElementById(`dl-${id}`);
+    if (card) { card.style.opacity = "0.4"; card.setAttribute("data-status", "cancelled"); }
+    const status = document.getElementById(`status-${id}`);
+    if (status) status.textContent = "Cancelled";
+    const speed = document.getElementById(`speed-${id}`);
+    if (speed) speed.textContent = "--";
+    hideCardButtons(id);
+    const dl = downloads.get(id);
+    if (dl) { dl.status = "cancelled"; dl.stopping = false; dl.speed = 0; }
+    updateGlobalStats();
+    updateQueuePanel();
+}
+
 eel.expose(download_completed);
-function download_completed(downloadId, filename, hash) {
+function download_completed(downloadId, filename, hash, size) {
     const dot = document.getElementById(`dot-${downloadId}`);
     if (dot) dot.className = "status-dot completed flex-shrink-0";
 
@@ -329,8 +396,9 @@ function download_completed(downloadId, filename, hash) {
     const eta = document.getElementById(`eta-${downloadId}`);
     if (eta) eta.textContent = "";
 
-    const pauseBtn = document.getElementById(`pauseBtn-${downloadId}`);
-    if (pauseBtn) pauseBtn.style.display = "none";
+    hideCardButtons(downloadId);
+    const sizeEl = document.getElementById(`size-${downloadId}`);
+    if (sizeEl) sizeEl.textContent = size > 0 ? formatSize(size) : "";
 
     // Update filename if provided
     if (filename) {
@@ -359,16 +427,16 @@ function download_completed(downloadId, filename, hash) {
     const dl = downloads.get(downloadId);
     if (dl) {
         dl.status = "completed";
+        dl.stopping = false;
         dl.filename = filename || dl.filename;
     }
 
     sessionCompletedCount++;
 
-    // Success toast
-    showToast(`${filename || "File"} downloaded successfully`, "success");
-
-    // Sound chime
-    playChime();
+    if (!_restoringJobs) {
+        showToast(`${filename || "File"} downloaded successfully`, "success");
+        playChime();
+    }
 
     updateGlobalStats();
     updateQueuePanel();
@@ -421,11 +489,11 @@ function download_error(downloadId, errorMsg, kind) {
     }
 
     const dl = downloads.get(downloadId);
-    if (dl) dl.status = "error";
+    if (dl) { dl.status = "error"; dl.stopping = false; dl.speed = 0; }
 
     updateGlobalStats();
     updateQueuePanel();
-    showToast(errorMsg, "error");
+    if (!_restoringJobs) showToast(errorMsg, "error");
     applyDownloadFilters();
 }
 
@@ -446,13 +514,14 @@ function download_paused(downloadId) {
     // Swap pause button to resume/play button
     const pauseBtn = document.getElementById(`pauseBtn-${downloadId}`);
     if (pauseBtn) {
+        pauseBtn.style.display = "";
         pauseBtn.onclick = function() { resumeDownload(downloadId); };
         pauseBtn.title = "Resume";
         pauseBtn.innerHTML = '<svg class="w-4 h-4 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>';
     }
 
     const dl = downloads.get(downloadId);
-    if (dl) dl.status = "paused";
+    if (dl) { dl.status = "paused"; dl.stopping = false; dl.speed = 0; }
 
     updateGlobalStats();
     updateQueuePanel();
@@ -460,9 +529,43 @@ function download_paused(downloadId) {
 
 // ── Format / Quality Picker ──
 
+// Several links can ask at once. They wait here and are shown one after the other.
+let _formatQueue = [];
+
 eel.expose(show_format_picker);
-function show_format_picker(url, title, thumbnail, duration, formats) {
-    _formatPickerUrl = url;
+function show_format_picker(...picker) {
+    _formatQueue.push(picker);
+    if (_formatQueue.length === 1) renderFormatPicker(...picker);
+    updateFormatCount();
+}
+
+function updateFormatCount() {
+    const waiting = _formatQueue.length - 1;
+    const box = document.getElementById("fmtApplyAllBox");
+    if (!box) return;
+    box.classList.toggle("hidden", waiting < 1);
+    document.getElementById("fmtApplyAllText").textContent =
+        `Use this choice for ${waiting} more waiting link${waiting === 1 ? "" : "s"}`;
+}
+
+// Run start(url) for the shown link, and for the waiting ones if asked. Then show the next.
+function answerFormatPicker(start) {
+    const all = document.getElementById("fmtApplyAll")?.checked;
+    const answered = _formatQueue.splice(0, all ? _formatQueue.length : 1);
+    answered.forEach(([url]) => start(url));
+    nextFormatPicker();
+}
+
+function nextFormatPicker() {
+    if (_formatQueue.length > 0) {
+        renderFormatPicker(..._formatQueue[0]);
+        updateFormatCount();
+    } else {
+        document.getElementById("formatModal").classList.add("hidden");
+    }
+}
+
+function renderFormatPicker(url, title, thumbnail, duration, formats) {
 
     document.getElementById("fmtTitle").textContent = title;
 
@@ -550,7 +653,12 @@ function show_format_picker(url, title, thumbnail, duration, formats) {
     </div>`;
 
     const list = document.getElementById("formatList");
-    list.innerHTML = subtitleHtml + audioExtractHtml + transcriptHtml + formats.map(f => {
+    const applyAllHtml = `
+    <label id="fmtApplyAllBox" class="hidden flex items-center gap-2 glass-card rounded-lg p-2.5 mb-3 text-xs cursor-pointer">
+        <input type="checkbox" id="fmtApplyAll" class="w-4 h-4 rounded">
+        <span id="fmtApplyAllText"></span>
+    </label>`;
+    list.innerHTML = applyAllHtml + subtitleHtml + audioExtractHtml + transcriptHtml + formats.map(f => {
         const isTurbo = f.format_id === "bestvideo+bestaudio/best";
         const isRecommended = f.format_id === "best";
         const isAudio = !f.has_video && f.has_audio;
@@ -598,61 +706,65 @@ function selectFormat(formatId) {
     const subLang = document.getElementById("fmtSubLang")?.value || "en";
     if (subEnabled) eel.set_subtitle_prefs(true, subLang, true);
     else eel.set_subtitle_prefs(false);
-    document.getElementById("formatModal").classList.add("hidden");
-    eel.start_video_download(_formatPickerUrl, formatId);
-    _formatPickerUrl = "";
+    answerFormatPicker(url => eel.start_video_download(url, formatId));
 }
 
 function extractAudioFromPicker() {
-    document.getElementById("formatModal").classList.add("hidden");
-    eel.extract_audio(_formatPickerUrl, "mp3");
-    _formatPickerUrl = "";
+    answerFormatPicker(url => eel.extract_audio(url, "mp3"));
 }
 
 function downloadTranscript(outputFormat) {
     const lang = document.getElementById("fmtTranscriptLang")?.value || "en";
-    document.getElementById("formatModal").classList.add("hidden");
-    eel.download_transcript(_formatPickerUrl, lang, outputFormat);
-    _formatPickerUrl = "";
+    answerFormatPicker(url => eel.download_transcript(url, lang, outputFormat));
 }
 
 eel.expose(close_format_picker);
 function close_format_picker() {
-    document.getElementById("formatModal").classList.add("hidden");
-    _formatPickerUrl = "";
+    answerFormatPicker(() => {});  // skip this link, or all of them if ticked
 }
 
 // Keep the non-eel version for internal use
 function closeFormatPicker() { close_format_picker(); }
 
 // ── Social Media Action Picker ──
-let _socialPickerUrl = "";
+let _socialQueue = [];
 
 eel.expose(show_social_action_picker);
 function show_social_action_picker(url) {
-    _socialPickerUrl = url;
-    const urlEl = document.getElementById("socialActionUrl");
-    urlEl.textContent = url;
-    urlEl.title = url;
-    document.getElementById("socialActionModal").classList.remove("hidden");
+    _socialQueue.push(url);
+    renderSocialPicker();
 }
 
-function closeSocialActionPicker() {
-    document.getElementById("socialActionModal").classList.add("hidden");
-    _socialPickerUrl = "";
+function renderSocialPicker() {
+    const modal = document.getElementById("socialActionModal");
+    modal.classList.toggle("hidden", _socialQueue.length === 0);
+    if (_socialQueue.length === 0) return;
+    const urlEl = document.getElementById("socialActionUrl");
+    urlEl.textContent = _socialQueue[0];
+    urlEl.title = _socialQueue[0];
+    const waiting = _socialQueue.length - 1;
+    document.getElementById("socialApplyAllBox").classList.toggle("hidden", waiting < 1);
+    document.getElementById("socialApplyAllText").textContent =
+        `Use this choice for ${waiting} more waiting link${waiting === 1 ? "" : "s"}`;
 }
+
+function answerSocialPicker(start) {
+    const box = document.getElementById("socialApplyAll");
+    const urls = _socialQueue.splice(0, box.checked ? _socialQueue.length : 1);
+    if (_socialQueue.length === 0) box.checked = false;
+    urls.forEach(start);
+    renderSocialPicker();
+}
+
+function closeSocialActionPicker() { answerSocialPicker(() => {}); }
 
 function socialDownloadVideo() {
-    const url = _socialPickerUrl;
-    closeSocialActionPicker();
-    if (url) eel.social_download_video(url);
+    answerSocialPicker(url => eel.social_download_video(url));
 }
 
 function socialExtractAudio() {
-    const url = _socialPickerUrl;
     const fmt = document.getElementById("socialAudioFormat")?.value || "mp3";
-    closeSocialActionPicker();
-    if (url) eel.social_extract_audio(url, fmt);
+    answerSocialPicker(url => eel.social_extract_audio(url, fmt));
 }
 
 // ── Duplicate Detection ──
@@ -823,51 +935,32 @@ function show_download_stats(stats) {
 
 // ── UI Actions ──
 
-function pauseDownload(id) { eel.pause_download(id); }
+// Python owns the state. These ask for a change and show that it was asked for.
+// The final look comes back as download_paused, download_cancelled and so on.
 
-function resumeDownload(id) {
-    eel.resume_download(id);
-    // Reset UI to downloading state
-    const dot = document.getElementById(`dot-${id}`);
-    if (dot) dot.className = "status-dot active flex-shrink-0";
+function markStopping(id, label) {
+    const dl = downloads.get(id);
+    if (dl) dl.stopping = true;
     const status = document.getElementById(`status-${id}`);
-    if (status) { status.textContent = "Resuming..."; status.className = "font-medium text-omni-400"; }
-    const card = document.getElementById(`dl-${id}`);
-    if (card) card.setAttribute("data-status", "downloading");
-    // Swap back to pause button
-    const pauseBtn = document.getElementById(`pauseBtn-${id}`);
-    if (pauseBtn) {
-        pauseBtn.onclick = function() { pauseDownload(id); };
-        pauseBtn.title = "Pause";
-        pauseBtn.innerHTML = '<svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 9v6m4-6v6m7-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>';
-    }
+    if (status) status.textContent = label;
+}
+
+function pauseDownload(id) {
+    markStopping(id, "Pausing...");
+    eel.pause_download(id);
 }
 
 function cancelDownload(id) {
+    const dl = downloads.get(id);
+    if (!dl || dl.status === "completed" || dl.status === "cancelled") return;  // nothing left to cancel
+    markStopping(id, "Cancelling...");
     eel.cancel_download(id);
-    const card = document.getElementById(`dl-${id}`);
-    if (card) {
-        card.style.opacity = "0.4";
-        card.setAttribute("data-status", "cancelled");
-        const status = document.getElementById(`status-${id}`);
-        if (status) status.textContent = "Cancelled";
-        // Hide pause/resume button on cancel
-        const pauseBtn = document.getElementById(`pauseBtn-${id}`);
-        if (pauseBtn) pauseBtn.style.display = "none";
-    }
 }
 
-function retryDownload(downloadId, allowWebPage = false) {
-    const dl = downloads.get(downloadId);
-    if (dl && dl.url) {
-        // Remove old card
-        const card = document.getElementById(`dl-${downloadId}`);
-        if (card) card.remove();
-        downloads.delete(downloadId);
-        eel.trigger_download(dl.url, null, allowWebPage);
-        showToast("Retrying download...", "info");
-    }
-}
+function resumeDownload(id) { eel.resume_download(id); }
+
+// Same job, same id: Python still has its link, headers, format and folder
+function retryDownload(id, allowWebPage = false) { eel.resume_download(id, allowWebPage); }
 
 function redownload(url) {
     document.getElementById("urlInput").value = url;
@@ -1177,7 +1270,7 @@ function applyDownloadFilters() {
 
         let statusMatch = true;
         if (downloadFilterStatus === "active") {
-            statusMatch = cardStatus === "downloading" || cardStatus === "paused";
+            statusMatch = ["downloading", "queued", "paused"].includes(cardStatus);
         } else if (downloadFilterStatus === "completed") {
             statusMatch = cardStatus === "completed";
         } else if (downloadFilterStatus === "failed") {
@@ -1466,7 +1559,8 @@ document.addEventListener("contextmenu", (e) => {
     const menu = document.getElementById("contextMenu");
 
     // Show/hide items based on status
-    document.getElementById("ctxPause").style.display = dl.status === "downloading" && dl.canPause ? "" : "none";
+    document.getElementById("ctxPause").style.display = ["downloading", "queued"].includes(dl.status) && dl.canPause ? "" : "none";
+    document.getElementById("ctxCancel").style.display = ["completed", "cancelled"].includes(dl.status) ? "none" : "";
     document.getElementById("ctxRetry").style.display = dl.status === "error" ? "" : "none";
     document.getElementById("ctxOpenFile").style.display = dl.status === "completed" ? "" : "none";
     document.getElementById("ctxOpenFolder").style.display = dl.status === "completed" ? "" : "none";
@@ -1546,7 +1640,8 @@ function showContextMenu(e, downloadId) {
 
     const menu = document.getElementById("contextMenu");
 
-    document.getElementById("ctxPause").style.display = dl.status === "downloading" && dl.canPause ? "" : "none";
+    document.getElementById("ctxPause").style.display = ["downloading", "queued"].includes(dl.status) && dl.canPause ? "" : "none";
+    document.getElementById("ctxCancel").style.display = ["completed", "cancelled"].includes(dl.status) ? "none" : "";
     document.getElementById("ctxRetry").style.display = dl.status === "error" ? "" : "none";
     document.getElementById("ctxOpenFile").style.display = dl.status === "completed" ? "" : "none";
     document.getElementById("ctxOpenFolder").style.display = dl.status === "completed" ? "" : "none";
@@ -1559,21 +1654,24 @@ function showContextMenu(e, downloadId) {
 
 // ── Scheduler ──
 
+// Python owns the schedule and starts the downloads. The page only shows it.
+
 function openScheduler() {
     document.getElementById("schedulerModal").classList.remove("hidden");
-    // Set default date/time to now + 1 hour
-    const now = new Date(Date.now() + 3600000);
-    document.getElementById("schedDate").value = now.toISOString().split("T")[0];
-    document.getElementById("schedTime").value = now.toTimeString().slice(0, 5);
+    // Set default date/time to now + 1 hour, both in local time
+    const t = new Date(Date.now() + 3600000);
+    const two = n => String(n).padStart(2, "0");
+    document.getElementById("schedDate").value = `${t.getFullYear()}-${two(t.getMonth() + 1)}-${two(t.getDate())}`;
+    document.getElementById("schedTime").value = `${two(t.getHours())}:${two(t.getMinutes())}`;
     refreshScheduledList();
-    try { eel.get_scheduled_downloads(); } catch(e) {}
+    eel.get_scheduled_downloads();
 }
 
 function closeScheduler() {
     document.getElementById("schedulerModal").classList.add("hidden");
 }
 
-function addScheduledDownload() {
+async function addScheduledDownload() {
     const url = document.getElementById("schedUrl").value.trim();
     const date = document.getElementById("schedDate").value;
     const time = document.getElementById("schedTime").value;
@@ -1584,29 +1682,14 @@ function addScheduledDownload() {
     const scheduledTime = new Date(`${date}T${time}`);
     if (scheduledTime <= new Date()) { showToast("Scheduled time must be in the future", "warning"); return; }
 
-    const item = {
-        id: `sched-${Date.now()}`,
-        url,
-        time: scheduledTime.getTime(),
-        folder: ""
-    };
-
-    scheduledDownloads.push(item);
+    const problem = await eel.schedule_download(url, scheduledTime.toISOString(), "")();
+    if (problem) { showToast(problem, "warning"); return; }
     document.getElementById("schedUrl").value = "";
-
-    // Try to call backend
-    try { eel.schedule_download(url, scheduledTime.toISOString(), ""); } catch(e) {}
-
-    refreshScheduledList();
-    updateSchedulerBadge();
-    showToast("Download scheduled", "success");
+    showToast("Download scheduled. Keep FrostFlow open until then.", "success");
 }
 
-function removeScheduledDownload(id) {
-    scheduledDownloads = scheduledDownloads.filter(s => s.id !== id);
-    refreshScheduledList();
-    updateSchedulerBadge();
-}
+function removeScheduledDownload(id) { eel.cancel_scheduled_download(id); }
+function runScheduledNow(id) { eel.run_scheduled_now(id); }
 
 function refreshScheduledList() {
     const list = document.getElementById("scheduledList");
@@ -1620,7 +1703,9 @@ function refreshScheduledList() {
         const dt = new Date(item.time);
         const timeStr = dt.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
         const remaining = Math.max(0, item.time - Date.now());
-        const countdownStr = formatCountdown(remaining);
+        const countdownStr = item.missed ? "Missed" : formatCountdown(remaining);
+        const runNow = item.missed
+            ? `<button onclick="runScheduledNow('${item.id}')" class="text-[10px] text-omni-400 px-2 py-1 rounded-lg hover:bg-white/5">Run now</button>` : "";
         const filename = item.url.split("/").pop() || item.url;
 
         return `
@@ -1630,6 +1715,7 @@ function refreshScheduledList() {
                     <p class="text-[10px] text-gray-500 mt-0.5">${timeStr}</p>
                 </div>
                 <span class="countdown-badge" data-sched-id="${item.id}">${countdownStr}</span>
+                ${runNow}
                 <button onclick="removeScheduledDownload('${item.id}')" class="p-1 rounded-lg hover:bg-white/5 text-gray-500 hover:text-red-400 transition-colors">
                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
                 </button>
@@ -1656,42 +1742,29 @@ function updateSchedulerBadge() {
     }
 }
 
-function checkScheduledDownloads() {
-    const now = Date.now();
-    const due = scheduledDownloads.filter(s => s.time <= now);
-    due.forEach(item => {
-        document.getElementById("urlInput").value = item.url;
-        startDownload();
-        showToast(`Scheduled download started: ${item.url.split("/").pop()}`, "info");
-    });
-    if (due.length > 0) {
-        scheduledDownloads = scheduledDownloads.filter(s => s.time > now);
-        refreshScheduledList();
-        updateSchedulerBadge();
-    }
-
-    // Update countdown displays
+function updateScheduleCountdowns() {
     scheduledDownloads.forEach(item => {
         const el = document.querySelector(`[data-sched-id="${item.id}"]`);
-        if (el) {
-            el.textContent = formatCountdown(item.time - now);
-        }
+        if (el && !item.missed) el.textContent = formatCountdown(item.time - Date.now());
     });
 }
 
 eel.expose(load_scheduled_downloads);
 function load_scheduled_downloads(items) {
-    if (items && items.length > 0) {
-        scheduledDownloads = items.map(i => ({
-            id: i.id || `sched-${Date.now()}-${Math.random()}`,
-            url: i.url,
-            time: new Date(i.time).getTime(),
-            folder: i.folder || ""
-        }));
-        refreshScheduledList();
-        updateSchedulerBadge();
+    scheduledDownloads = items.map(i => ({
+        id: i.id,
+        url: i.url,
+        time: new Date(i.scheduled_time).getTime(),
+        missed: i.status === "missed",
+    }));
+    refreshScheduledList();
+    updateSchedulerBadge();
+    if (scheduledDownloads.some(i => i.missed) && !_missedToastShown) {
+        _missedToastShown = true;
+        showToast("A scheduled download was missed while FrostFlow was closed. Open the scheduler to run it.", "warning");
     }
 }
+let _missedToastShown = false;
 
 // ── Drag & Drop ──
 
@@ -2610,7 +2683,7 @@ document.addEventListener("keydown", (e) => {
     // Delete: cancel selected download
     if (e.key === "Delete" && selectedDownloadId) {
         const dl = downloads.get(selectedDownloadId);
-        if (dl && dl.status === "downloading") {
+        if (dl && ["downloading", "queued"].includes(dl.status)) {
             cancelDownload(selectedDownloadId);
         }
     }
@@ -2929,39 +3002,41 @@ function initPerfMode() {
     }
 }
 
-// ── Resume Incomplete Downloads ──
+// ── Restore Jobs After Start Or Reload ──
 
-eel.expose(show_incomplete_downloads);
-function show_incomplete_downloads(downloads) {
-    if (!downloads || downloads.length === 0) return;
+let _restoringJobs = false;
 
-    // Show each incomplete download as a paused card
-    downloads.forEach(dl => {
-        add_download_card(dl.download_id, dl.filename, dl.url, dl.file_size);
-
-        const percent = dl.file_size > 0 ? Math.round((dl.downloaded_bytes / dl.file_size) * 100) : 0;
-
-        // Update to paused state
-        update_progress({
-            download_id: dl.download_id,
-            percent: percent,
-            speed_formatted: "Interrupted",
-            eta_formatted: "",
-            status: "paused",
-            downloaded: dl.downloaded_bytes,
-            file_size: dl.file_size,
-            connections: 0,
-        });
-
-        if (typeof download_paused === 'function') {
-            download_paused(dl.download_id);
+eel.expose(load_jobs);
+function load_jobs(jobs) {
+    let unfinished = 0;
+    _restoringJobs = true;
+    jobs.forEach(job => {
+        const id = job.download_id;
+        const p = job.progress || {};
+        add_download_card(id, job.title, job.url, p.file_size || job.size || 0, job.can_pause);
+        if (p.percent !== undefined && job.status !== "completed") {
+            update_progress({ ...p, status: job.status === "running" ? "downloading" : job.status });
+        }
+        if (job.status === "queued") download_queued(id);
+        else if (job.status === "completed") download_completed(id, job.filename, job.hash, job.size);
+        else if (job.status === "failed") download_error(id, job.error || "Unknown error", job.error_kind);
+        else if (job.status === "cancelled") download_cancelled(id);
+        else if (job.status === "paused" || job.status === "interrupted") {
+            download_paused(id);
+            if (job.status === "interrupted") unfinished++;
         }
     });
-
-    if (downloads.length > 0) {
-        showToast(`${downloads.length} interrupted download${downloads.length > 1 ? 's' : ''} found — click resume to continue`, "info");
+    _restoringJobs = false;
+    if (unfinished > 0) {
+        showToast(`${unfinished} unfinished download${unfinished > 1 ? "s" : ""} from last time. Click resume to continue.`, "info");
     }
 }
+
+// Closing the window stops the app, so ask first while work is running
+window.addEventListener("beforeunload", (e) => {
+    const busy = [...downloads.values()].some(d => d.status === "downloading" || d.status === "queued");
+    if (busy) { e.preventDefault(); e.returnValue = ""; }
+});
 
 // ── Speed Test ──
 
@@ -3049,10 +3124,10 @@ window.addEventListener("load", () => {
     updateSessionTimer();
 
     // Scheduler check
-    setInterval(checkScheduledDownloads, 1000);
+    setInterval(updateScheduleCountdowns, 1000);
+    eel.get_scheduled_downloads();
 
-    // Check for interrupted downloads after a short delay (let UI initialize first)
-    setTimeout(() => { eel.get_incomplete_downloads(); }, 1000);
+    eel.get_jobs();
 
     // Slow download warning
     setInterval(() => {

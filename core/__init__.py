@@ -1,5 +1,5 @@
 from .engine import SwarmEngine, DownloadError, PermanentDownloadError, RateLimitError
-from .manager import DownloadManager
+from .jobs import Job, JobService
 from .config import Config
 from .state_manager import StateManager
 from .extractors import analyze_url, is_video_site

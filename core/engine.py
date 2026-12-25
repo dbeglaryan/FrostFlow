@@ -1139,13 +1139,21 @@ def _covers_whole_file(chunks, file_size):
     return position == file_size
 
 
-async def discard_download(download_id):
-    """Forget an unfinished download and delete its part file. Never deletes any other file."""
+def discard_saved_part(download_id):
+    """Forget an unfinished download and delete its part file. Never deletes any other file.
+
+    False if the part file is still there. Its row is then kept, so it can be tried again.
+    """
     state = StateManager()
-    row = await state.get_download(download_id)
-    if row and row["filepath"].endswith(PART_SUFFIX):
-        _unlink(row["filepath"])
-    await state.delete_download(download_id)
+    row = state.get_download_sync(download_id)
+    if row and row["filepath"].endswith(PART_SUFFIX) and not _unlink(row["filepath"]):
+        return False
+    state.delete_download_sync(download_id)
+    return True
+
+
+async def discard_download(download_id):
+    return discard_saved_part(download_id)
 
 
 def _unlink(path):
@@ -1155,3 +1163,5 @@ def _unlink(path):
         pass
     except OSError as e:
         log.warning(f"Could not delete {path}: {e}")
+        return False
+    return True

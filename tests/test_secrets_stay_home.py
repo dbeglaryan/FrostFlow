@@ -100,7 +100,7 @@ async def test_logins_saved_by_older_versions_are_removed(home):
     db.execute("INSERT INTO history (url, filename, completed_at) VALUES ('https://h.example/@me', 'b', 1)")
     db.commit()
     db.close()
-    state_manager.StateManager._instance = None
+    state_manager.close_db()  # as after a restart
     state = state_manager.StateManager()
     await state.init_db()
     assert {h["url"] for h in await state.get_history()} == {"https://h.example/a?x=1@2", "https://h.example/@me"}

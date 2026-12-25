@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 
 from core import compressor
-from core.scheduler import DownloadScheduler
+from core.scheduler import DownloadScheduler, parse_time
 from core.state_manager import StateManager
 from core.utils import format_size
 
@@ -25,17 +25,17 @@ def test_daily_download_moves_one_day():
     scheduler.check_and_run(lambda *a: None)
     entry, = scheduler.get_scheduled()
     assert entry["status"] == "pending"
-    assert entry["scheduled_time"] == (due + timedelta(days=1)).isoformat()
+    assert parse_time(entry["scheduled_time"]) == parse_time((due + timedelta(days=1)).isoformat())
 
 
-def test_failed_scheduled_download_stays_pending():
+def test_a_scheduled_start_that_fails_is_missed_not_done():
     def fail(*args):
         raise RuntimeError("no network")
     scheduler = DownloadScheduler()
     scheduler.schedule_download("http://127.0.0.1/a", "2020-01-01T00:00:00")
     scheduler.check_and_run(fail)
     entry, = scheduler.get_scheduled()
-    assert (entry["status"], entry["run_count"]) == ("pending", 0)
+    assert (entry["status"], entry["run_count"]) == ("missed", 0)
 
 
 async def test_state_rows():

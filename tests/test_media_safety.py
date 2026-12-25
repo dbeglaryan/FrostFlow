@@ -16,8 +16,9 @@ from PIL import Image
 
 from core import compressor
 from core.config import Config, clean_quality
+from core.state_manager import StateManager
 from core.utils import move_no_replace
-from tests.conftest import import_main
+from tests.conftest import StubEel, import_main
 
 main = import_main()
 
@@ -25,36 +26,19 @@ needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not
 LIMIT = 60  # seconds before a media job counts as hung
 
 
-class FakeEel:
-    """Records every call to the page. Runs spawned jobs at once."""
-
-    def __init__(self):
-        self.calls = []
-
-    def __getattr__(self, name):
-        def call(*args):
-            self.calls.append((name, args))
-            return lambda *a: None
-        return call
-
-    def spawn(self, fn, *args):
-        fn(*args)
-
-    def named(self, name):
-        return [args for n, args in self.calls if n == name]
-
-
 @pytest.fixture
 def page(monkeypatch):
     """Fake page. Kills any ffmpeg a failed test leaves behind."""
-    fake, started, real_popen = FakeEel(), [], subprocess.Popen
+    fake, started, real_popen = StubEel(), [], subprocess.Popen
 
     class SpyPopen(real_popen):
         def __init__(self, *a, **k):
             super().__init__(*a, **k)
             started.append(self)
 
-    monkeypatch.setattr(main, "eel", fake)
+    monkeypatch.setattr(main, "ui", fake)
+    monkeypatch.setattr(main, "_in_thread", lambda fn, *args: fn(*args))
+    monkeypatch.setattr(main, "_service", None)
     monkeypatch.setattr(subprocess, "Popen", SpyPopen)
     yield fake
     for proc in started:
@@ -87,12 +71,16 @@ def compress(path, quality="medium"):
 
 def remember(path, dl_id="d1"):
     """What a finished download leaves in the database."""
-    main._run_state(lambda s: s.record_completed(dl_id, "http://127.0.0.1/x", str(path), 1))
+    state = StateManager()
+    state.init_db_sync()
+    state.record_completed(dl_id, "http://127.0.0.1/x", str(path), 1)
 
 
 def convert(path, target):
     remember(path)
     run(main.convert_file, "d1", target)
+    for job in main.service().jobs():
+        assert job.done.wait(LIMIT)
 
 
 def ffmpeg(*args):
@@ -255,18 +243,6 @@ def test_missing_file_and_wrong_type_are_reported(page, tmp_path):
     assert "could not be found" in first[1] and "not .mp3" in second[1]
 
 
-def test_lookup_works_while_a_scan_loop_is_running(page, tmp_path):
-    """A site scan calls the page from inside its asyncio loop, so a click can land there."""
-    import asyncio
-    noise().save(tmp_path / "a.png")
-    remember(tmp_path / "a.png")
-
-    async def scan():
-        main.compress_file("d1")
-    run(lambda: asyncio.new_event_loop().run_until_complete(scan()))
-    assert page.named("compression_complete")
-
-
 def test_a_failing_lookup_is_reported(page, monkeypatch):
     def broken(_id):
         raise OSError("database is locked")
@@ -410,7 +386,7 @@ def test_convert_does_not_overwrite(page, tmp_path):
     convert(tmp_path / "song.mp4", "mp3")
     assert (tmp_path / "song.mp3").read_bytes() == b"my own song"
     assert streams(tmp_path / "song (1).mp3") == [("audio", "mp3")]
-    dl_id, name = page.named("download_completed")[0]
+    dl_id, name, *_ = page.named("download_completed")[0]
     assert name == "song (1).mp3"
     assert main._find_download(dl_id) == str(tmp_path / "song (1).mp3")  # Open works on the new card
 

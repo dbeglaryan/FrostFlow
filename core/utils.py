@@ -110,6 +110,24 @@ def extract_filename(url, content_disposition=None):
     return sanitize_filename(f"frostflow_{hashlib.md5(url.encode()).hexdigest()[:10]}")
 
 
+def try_lock_file(path):
+    """Open and lock a file without waiting. None if another process holds it.
+    The system drops the lock when this process ends, for whatever reason."""
+    f = open(path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        f.close()
+        return None
+
+
 PART_SUFFIX = ".frostflow.part"
 
 

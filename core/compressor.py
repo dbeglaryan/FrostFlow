@@ -186,10 +186,11 @@ def _require_pillow():
 
 # ───────────────────────── ffmpeg helpers ──────────────────────────────
 
-def run_ffmpeg(args: list, timeout: float = FFMPEG_TIMEOUT):
+def run_ffmpeg(args: list, timeout: float = FFMPEG_TIMEOUT, on_start=None):
     """Run ffmpeg to the end. Raises RuntimeError with ffmpeg's own reason.
 
     communicate() keeps reading stderr, so ffmpeg can never block on a full pipe.
+    on_start gets the process, so that a caller can end it early with kill().
     """
     cmd = [_get_ffmpeg_exe("ffmpeg"), "-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", *args]
     with _start_lock:
@@ -201,6 +202,8 @@ def run_ffmpeg(args: list, timeout: float = FFMPEG_TIMEOUT):
         )
         _running.add(proc)
     try:
+        if on_start:
+            on_start(proc)
         _, errors = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()

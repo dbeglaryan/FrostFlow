@@ -24,7 +24,6 @@ class StubEel:
 
     def __init__(self):
         self.calls = []
-        self.jobs = []
 
     def init(self, *args, **kwargs):
         pass
@@ -32,16 +31,8 @@ class StubEel:
     def expose(self, func):
         return func
 
-    def sleep(self, seconds):
-        time.sleep(min(seconds, 0.02))
-
-    def spawn(self, func, *args):
-        job = threading.Thread(target=func, args=args, daemon=True)
-        self.jobs.append(job)
-        job.start()
-
     def __getattr__(self, name):
-        if name.startswith("__"):
+        if name.startswith("_"):
             raise AttributeError(name)
 
         def call(*args):
@@ -51,11 +42,6 @@ class StubEel:
 
     def named(self, name):
         return [args for called, args in self.calls if called == name]
-
-    def wait(self, timeout=20):
-        for job in self.jobs:
-            job.join(timeout)
-            assert not job.is_alive(), "a GUI job did not finish"
 
 
 def import_main():
@@ -117,16 +103,35 @@ def settings(tmp_path):
 
 @pytest.fixture
 def gui(settings, monkeypatch):
-    """main.py with a recording stub in place of eel."""
+    """main.py with a recorder in place of the page. Jobs run for real."""
     main = import_main()
-    eel = StubEel()
-    monkeypatch.setattr(main, "eel", eel)
+    page, threads = StubEel(), []
+    monkeypatch.setattr(main, "ui", page)
     monkeypatch.setattr(main, "cfg", settings(auto_categorize=False))
-    main._active_engines.clear()
+    monkeypatch.setattr(main, "_service", None)
+
+    def in_thread(fn, *args):
+        thread = threading.Thread(target=fn, args=args, daemon=True)
+        threads.append(thread)
+        thread.start()
+    monkeypatch.setattr(main, "_in_thread", in_thread)
 
     def configure(**changes):
         monkeypatch.setattr(main, "cfg", settings(**changes))
-    return SimpleNamespace(main=main, eel=eel, configure=configure)
+
+    def wait(timeout=20):
+        """Until every lookup and every job has ended."""
+        for thread in threads:
+            thread.join(timeout)
+            assert not thread.is_alive(), "a window thread did not finish"
+        for job in main.service().jobs():
+            assert job.done.wait(timeout), "a job did not finish"
+
+    def last():
+        return main.service().jobs()[-1]
+    yield SimpleNamespace(main=main, eel=page, configure=configure, wait=wait, last=last)
+    if main._service:
+        main._service.shutdown(5)
 
 
 def wait_for(check, timeout=10, what="condition"):
