@@ -1,41 +1,38 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "frostflow"
-version = "3.0.0"
-description = "Frostflow — Universal Download Engine. Download anything from anywhere at maximum speed."
-license = {text = "Proprietary"}
-requires-python = ">=3.9"
-authors = [
-    {name = "CipherForces"}
-]
-keywords = ["download", "manager", "video", "scraper", "parallel", "accelerator"]
+description = "Downloads files, videos and playlists, in a window or on the command line."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "web/frost/fonts/OFL-*.txt", "web/lucide-license.txt"]
+requires-python = ">=3.11"
+authors = [{ name = "dbeglaryan" }]
+keywords = ["download", "download manager", "video", "playlist", "yt-dlp"]
 classifiers = [
     "Development Status :: 4 - Beta",
-    "Environment :: Desktop Environment",
+    "Environment :: Console",
+    "Environment :: X11 Applications",
+    "Environment :: Win32 (MS Windows)",
+    "Environment :: MacOS X",
     "Intended Audience :: End Users/Desktop",
-    "Operating System :: OS Independent",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Topic :: Internet :: WWW/HTTP",
 ]
-dependencies = [
-    "aiohttp>=3.12.0",
-    "eel>=0.16.0",
-    "yt-dlp>=2024.1.1",
-    "pyperclip>=1.8.0",
-    "beautifulsoup4>=4.12.0",
-    "lxml>=5.0.0",
-    "Pillow>=10.0.0",
-    "yarl>=1.9.0",
-    "brotli>=1.1.0",
-    "rich>=13.0.0",
-]
+dynamic = ["version", "dependencies"]  # core/version.py and requirements.txt
+
+[project.urls]
+Homepage = "https://github.com/dbeglaryan/frostflow"
+Changelog = "https://github.com/dbeglaryan/frostflow/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-compression = ["Pillow>=10.0.0"]
-full = ["Pillow>=10.0.0"]
+dev = ["pytest>=8", "pytest-asyncio>=1", "ruff", "playwright"]
+build = ["pyinstaller>=6.19"]
 
 [project.scripts]
 frostflow = "omni_dl:main"
@@ -43,11 +40,28 @@ frostflow = "omni_dl:main"
 [project.gui-scripts]
 frostflow-gui = "main:start_gui"
 
-[tool.setuptools.packages.find]
-include = ["core*", "web*"]
+[tool.setuptools]
+packages = ["core", "web"]
+py-modules = ["main", "omni_dl"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+web = ["*", "frost/*", "frost/fonts/*", "frost/marks/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "core.version.__version__" }
+dependencies = { file = ["requirements.txt"] }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-python_files = "test_*.py"
-python_functions = "test_*"
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 140
+
+[tool.ruff.lint]
+select = ["E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+"core/__init__.py" = ["F401"]

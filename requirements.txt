@@ -1,10 +1,8 @@
 aiohttp>=3.12.0
-eel>=0.16.0
-# Keep yt-dlp current — YouTube changes break older versions (403 errors, and
-# playlist pagination silently stopping at 100 items). 2026.7.4 fixes both.
-# Run the installer with -U (or: pip install -U yt-dlp) periodically.
-yt-dlp>=2026.7.4
-pyperclip>=1.8.0
+eel>=0.18.0
+# Keep yt-dlp current. Video sites change often and break older versions.
+# "default" and "deno" bring the JavaScript parts that YouTube needs.
+yt-dlp[default,deno]>=2026.12.12
 beautifulsoup4>=4.12.0
 lxml>=5.0.0
 Pillow>=10.0.0

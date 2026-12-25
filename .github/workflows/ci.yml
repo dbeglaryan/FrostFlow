@@ -3,39 +3,98 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ["3.10", "3.11", "3.12"]
-
+        python: ["3.11", "3.14"] # the oldest FrostFlow supports, and the newest it is tested with
     steps:
-      - uses: actions/checkout@v4
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pytest pytest-asyncio
-      - name: Run tests
-        run: pytest tests/ -v --tb=short
-      - name: Syntax check
-        run: python -m py_compile main.py && python -m py_compile omni_dl.py
+          python-version: ${{ matrix.python }}
+      # Tests of videos and conversions need ffmpeg and are skipped on the other systems
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: python -m pip install -e ".[dev]"
+      # Downloads against a local server, the queue, the command line, the server, and the page in Chrome or Edge
+      - run: python -m pytest -q -rs
+      - run: python main.py --check
 
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
-      - run: pip install flake8
-      - run: flake8 core/ --max-line-length=120 --ignore=E501,W503,W504,E402,E241,E127,E128,E261,E301,F401,F541,F841
+          python-version: "3.14"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - run: python -m pip install ruff
+      - run: ruff check .
+      - run: node web/frost/build.mjs --check
+      - run: node --test web/frost/test.mjs
+
+  # The Python package, installed into an empty environment and started from another folder
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - run: python -m pip install build
+      - run: python -m build
+      - name: Install and start it
+        env:
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        run: |
+          python -m venv /tmp/clean
+          /tmp/clean/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/clean/bin/python "$GITHUB_WORKSPACE/scripts/check_installed.py" "$TAG"
+          /tmp/clean/bin/frostflow version
+      - uses: actions/upload-artifact@v5
+        with:
+          name: python-package
+          path: dist/
+
+  # The Windows program, built and started
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - run: python -m pip install -e ".[build]"
+      - run: python scripts/build_app.py
+      - name: Start it
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/FrostFlow/FrostFlow.exe -ArgumentList --check -PassThru -Wait
+          Get-Content "$HOME/.frostflow/frostflow.log"
+          exit $p.ExitCode
+      - uses: actions/upload-artifact@v5
+        with:
+          name: windows-program
+          path: dist/*.zip
