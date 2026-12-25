@@ -6,7 +6,7 @@ import pytest
 from unittest.mock import patch
 
 from core import config
-from core.config import WINDOW_SETTINGS, Config, DEFAULT_CONFIG, expand_path
+from core.config import WINDOW_SETTINGS, Config, expand_path
 
 
 class TestConfigDefaults:
@@ -145,8 +145,8 @@ def test_browser_cookies_stay_off_even_if_an_old_version_saved_them_as_on():
 GOOD = {
     "download_dir": os.path.abspath("Files"), "max_connections_per_download": 16, "max_concurrent_downloads": 3,
     "bandwidth_limit": 0, "auto_categorize": False, "checksum_verify": True, "auto_retry": True,
-    "auto_compress": False, "compress_quality": "high", "cookie_file": "", "read_browser_cookies": True,
-    "webhook_url": "https://hooks.example/x", "subtitle_lang": "none", "ffmpeg_path": "",
+    "compress_quality": "high", "cookie_file": "", "read_browser_cookies": True,
+    "webhook_url": "https://hooks.example/x", "ffmpeg_path": "",
 }
 
 

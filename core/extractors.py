@@ -47,7 +47,7 @@ DIRECT_DOWNLOAD_EXTENSIONS = {
 def _check_ytdlp():
     """Check if yt-dlp is available as a Python module."""
     try:
-        import yt_dlp
+        import yt_dlp  # noqa: F401
         return True
     except ImportError:
         log.error("yt-dlp not installed. Install with: pip install yt-dlp")

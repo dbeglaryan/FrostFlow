@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock
 
 from core import scheduler as scheduler_module
-from core.scheduler import DownloadScheduler, SCHEDULE_PATH
+from core.scheduler import DownloadScheduler
 from tests.conftest import wait_for
 
 
@@ -129,7 +129,7 @@ class TestCheckAndRun:
     def test_due_download_triggers_callback(self, scheduler):
         sched, _ = scheduler
         past_time = (datetime.now() - timedelta(hours=1)).isoformat()
-        sid = sched.schedule_download("https://a.com/due", past_time)
+        sched.schedule_download("https://a.com/due", past_time)
 
         callback = MagicMock()
         sched.check_and_run(download_callback=callback)

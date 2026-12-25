@@ -1,0 +1,349 @@
+/* Frost tokens. Version 1.1.0. Made by build.mjs from tokens.json. Do not edit it by hand.
+
+   Put two attributes on <html>:
+     data-theme="dark | light | system"   dark when it is missing, system follows the computer
+     data-app="flow"      sets the one accent; flow when it is missing
+   Everything is in the cascade layer "frost", so a rule of your own outside a layer wins. */
+
+@font-face {
+  font-family: "Figtree";
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/figtree-400.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Figtree";
+  font-weight: 500;
+  font-display: swap;
+  src: url("fonts/figtree-500.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Figtree";
+  font-weight: 600;
+  font-display: swap;
+  src: url("fonts/figtree-600.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Geist Mono";
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("fonts/geist-mono-latin.woff2") format("woff2");
+  unicode-range: U+0-FF, U+131, U+152-153, U+2BB-2BC, U+2C6, U+2DA, U+2DC, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215;
+}
+@font-face {
+  font-family: "Geist Mono";
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("fonts/geist-mono-latin-ext.woff2") format("woff2");
+  unicode-range: U+100-130, U+132-151, U+154-24F, U+259, U+2B9, U+2C7-2C8, U+300-308, U+1E00-1EFF, U+20A0-20AB, U+20AD-20CF, U+A78B-A78C;
+}
+
+@layer frost {
+  :root {
+    --fr-font-sans: "Figtree", system-ui, "Segoe UI", sans-serif; /* Everything except code and paths. */
+    --fr-font-mono: "Geist Mono", ui-monospace, "Cascadia Mono", Consolas, monospace; /* Paths, addresses, code, exact values. */
+    --fr-text-size-small: .75rem; /* Hints, table heads, times. The smallest text there is. */
+    --fr-line-small: 1rem;
+    --fr-text-size-note: .8125rem; /* Table cells, small buttons, side facts. */
+    --fr-line-note: 1.125rem;
+    --fr-text-size-body: .875rem; /* Normal text and controls. */
+    --fr-line-body: 1.25rem;
+    --fr-text-size-title: 1rem; /* Title of a panel, large button. */
+    --fr-line-title: 1.375rem;
+    --fr-text-size-large: 1.25rem; /* Title of a dialog. */
+    --fr-line-large: 1.625rem;
+    --fr-text-size-hero: 1.75rem; /* Title of the page and the one main sentence. */
+    --fr-line-hero: 2.125rem;
+    --fr-weight-regular: 400; /* Reading. */
+    --fr-weight-medium: 500; /* Buttons, names in a list, table heads. */
+    --fr-weight-strong: 600; /* Titles and the main button. */
+    --fr-space-1: 4px; /* Between an icon and its count. */
+    --fr-space-2: 8px; /* Between buttons, inside controls. */
+    --fr-space-3: 12px; /* Between parts of a row. */
+    --fr-space-4: 16px; /* Between panels. */
+    --fr-space-5: 20px; /* Inside a panel. */
+    --fr-space-6: 28px; /* Around the work area, inside the main panel. */
+    --fr-corner-check: 6px; /* Tick box, key cap, revealed value. */
+    --fr-corner-small: 8px; /* Small button, chip, anything inside a control. */
+    --fr-corner-control: 11px; /* Button, field, menu, picked row. */
+    --fr-corner-panel: 18px; /* Panel, dialog, step card. */
+    --fr-corner-sweep: 60px; /* The one swept corner, always top left: the work area. A main panel uses two thirds of it. */
+    --fr-height-small: 1.875rem; /* Small button. Never smaller: 24px is the least a finger or a shaky hand needs. */
+    --fr-height-control: 2.375rem; /* Button, field, menu row, sidebar item. */
+    --fr-height-large: 2.875rem; /* The one main button of a page and the field beside it. */
+    --fr-height-row: 2.5rem; /* Table and list row. */
+    --fr-height-bar: 3.5rem; /* Top bar. */
+    --fr-width-side: 14.5rem; /* Sidebar with words. */
+    --fr-width-rail: 4rem; /* Sidebar with icons only, for canvas and table programs. */
+    --fr-width-page: 72rem; /* The widest a page of panels or a list gets. Past this a row is hard to follow with the eye. */
+    --fr-width-text: 42rem; /* The widest a paragraph gets. */
+    --fr-width-dialog: 53.75rem; /* A dialog that holds a list. A question uses half of it. */
+    --fr-width-setting: 13rem; /* The control at the end of a settings row. */
+    --fr-width-inspector: 19rem; /* Settings beside a canvas or a table. */
+    --fr-time-fast: 120ms; /* Hover, press, opening a menu. */
+    --fr-time-wipe: 260ms; /* Something is cleared or revealed. */
+    --fr-ease: cubic-bezier(.22,1,.36,1); /* Quick start, soft stop. */
+    --fr-layer-raised: 5; /* Tools over a canvas, sticky table head. */
+    --fr-layer-menu: 30; /* Menu, select list. */
+    --fr-layer-dialog: 50; /* Dialog with its scrim. */
+    --fr-layer-toast: 60; /* Toast. */
+    --fr-layer-tip: 70; /* Tooltip, above everything. */
+    --fr-shadow: 0 24px 60px; /* Size of the one shadow. Its colour is shade. */
+  }
+
+  /* The accent of a page that names no program.
+     --fr-accent: The main button, what is done, the picked icon. One steady accent per program.
+     --fr-accent-hover: The accent under the pointer. It also moves toward the text colour.
+     --fr-accent-soft: Behind selected text.
+     --fr-on-accent: Text on the accent. */
+  :root {
+    --fr-accent: #74A6FF;
+    --fr-accent-hover: #94BBFF;
+    --fr-accent-soft: #17305F;
+    --fr-on-accent: #000D26;
+  }
+  [data-theme=light] {
+    --fr-accent: #2657C4;
+    --fr-accent-hover: #1D469F;
+    --fr-accent-soft: #B9CCF3;
+    --fr-on-accent: #FFFFFF;
+  }
+
+  /* Dark */
+  :root, [data-theme=dark] {
+    color-scheme: dark;
+    --fr-clear: #000000; /* The cleared glass: the page, the pane you work in, the picked item. */
+    --fr-frost: #070C0F; /* Glass at rest: panels that hold information. */
+    --fr-shell: #000000; /* The window frame: top bar and sidebar. */
+    --fr-over: #0F1619; /* Things on top of the page: menu, tooltip, toast. */
+    --fr-haze: rgba(200,232,246,.05); /* Thicker frost toward the light, top left of a panel. */
+    --fr-haze-end: rgba(200,232,246,.012); /* Thinner frost at the far corner of a panel. */
+    --fr-haze-shell: rgba(150,208,238,.09); /* Frost on the window frame, top left, gone by the far edges. */
+    --fr-line: rgba(206,232,245,.13); /* A divider inside a panel. */
+    --fr-edge: rgba(206,232,245,.22); /* The outline of a panel, menu or button. It must show on a poor screen. */
+    --fr-control: #6A7982; /* The outline of anything you can fill in, tick or have picked. */
+    --fr-lit: rgba(228,246,255,.82); /* The thin cold light on a clear edge, brightest at the top left. */
+    --fr-text: #E8F0F4; /* Main text. */
+    --fr-text-2: #A9B5BC; /* Secondary text and resting icons. */
+    --fr-text-3: #8D9AA2; /* The quietest text that must still be read: counts, times, hints. */
+    --fr-ok: #62CF9C; /* Done. Always with a word or a tick. */
+    --fr-warn: #E6BA62; /* Look at this. Always with a word or an icon. */
+    --fr-danger: #FF8790; /* A problem, or a step that cannot be undone. Always with words. */
+    --fr-on-danger: #240206; /* Text on a danger fill. */
+    --fr-rest: rgba(176,218,240,.16); /* The empty part of a progress bar, a waiting square. */
+    --fr-hover: color-mix(in srgb, var(--fr-text) 7%, transparent); /* Laid over any surface under the pointer. It is the text colour, so it always moves toward the text. */
+    --fr-press: color-mix(in srgb, var(--fr-text) 13%, transparent); /* Laid over any surface while it is pressed. The same step, further. */
+    --fr-focus: #E8F7FF; /* The focus ring. */
+    --fr-scrim: rgba(8,14,18,.62); /* Over the program while a dialog is open. */
+    --fr-scrim-solid: rgba(8,14,18,.90); /* The same without blur, for people who asked for less transparency. */
+    --fr-shade: rgba(0,0,0,.70); /* The shadow under menus, toasts and dialogs. Nothing else has a shadow. */
+  }
+  [data-app=flow], [data-theme=dark][data-app=flow], [data-theme=dark] [data-app=flow]:not([data-theme]), [data-app=flow] [data-theme=dark]:not([data-app]) {
+    --fr-accent: #74A6FF;
+    --fr-accent-hover: #94BBFF;
+    --fr-accent-soft: #17305F;
+    --fr-on-accent: #000D26;
+  }
+
+  /* Light */
+  [data-theme=light] {
+    color-scheme: light;
+    --fr-clear: #FFFFFF;
+    --fr-frost: #E2EBF0;
+    --fr-shell: #E2EBF0;
+    --fr-over: #FFFFFF;
+    --fr-haze: rgba(255,255,255,.55);
+    --fr-haze-end: rgba(255,255,255,0);
+    --fr-haze-shell: rgba(255,255,255,.55);
+    --fr-line: rgba(28,66,84,.17);
+    --fr-edge: rgba(28,66,84,.30);
+    --fr-control: #667985;
+    --fr-lit: rgba(14,58,78,.66);
+    --fr-text: #0C181E;
+    --fr-text-2: #3E4F59;
+    --fr-text-3: #50616B;
+    --fr-ok: #136B43;
+    --fr-warn: #7A5200;
+    --fr-danger: #AD2236;
+    --fr-on-danger: #FFFFFF;
+    --fr-rest: rgba(28,66,84,.16);
+    --fr-hover: color-mix(in srgb, var(--fr-text) 7%, transparent);
+    --fr-press: color-mix(in srgb, var(--fr-text) 13%, transparent);
+    --fr-focus: #0C3444;
+    --fr-scrim: rgba(214,228,236,.70);
+    --fr-scrim-solid: rgba(214,228,236,.94);
+    --fr-shade: rgba(20,50,66,.24);
+  }
+  [data-theme=light][data-app=flow], [data-theme=light] [data-app=flow]:not([data-theme]), [data-app=flow] [data-theme=light]:not([data-app]) {
+    --fr-accent: #2657C4;
+    --fr-accent-hover: #1D469F;
+    --fr-accent-soft: #B9CCF3;
+    --fr-on-accent: #FFFFFF;
+  }
+
+  /* As the computer: the dark values, and the light ones when the computer is light */
+  @media (prefers-color-scheme: dark) {
+    [data-theme=system] {
+      color-scheme: dark;
+      --fr-clear: #000000;
+      --fr-frost: #070C0F;
+      --fr-shell: #000000;
+      --fr-over: #0F1619;
+      --fr-haze: rgba(200,232,246,.05);
+      --fr-haze-end: rgba(200,232,246,.012);
+      --fr-haze-shell: rgba(150,208,238,.09);
+      --fr-line: rgba(206,232,245,.13);
+      --fr-edge: rgba(206,232,245,.22);
+      --fr-control: #6A7982;
+      --fr-lit: rgba(228,246,255,.82);
+      --fr-text: #E8F0F4;
+      --fr-text-2: #A9B5BC;
+      --fr-text-3: #8D9AA2;
+      --fr-ok: #62CF9C;
+      --fr-warn: #E6BA62;
+      --fr-danger: #FF8790;
+      --fr-on-danger: #240206;
+      --fr-rest: rgba(176,218,240,.16);
+      --fr-hover: color-mix(in srgb, var(--fr-text) 7%, transparent);
+      --fr-press: color-mix(in srgb, var(--fr-text) 13%, transparent);
+      --fr-focus: #E8F7FF;
+      --fr-scrim: rgba(8,14,18,.62);
+      --fr-scrim-solid: rgba(8,14,18,.90);
+      --fr-shade: rgba(0,0,0,.70);
+    }
+    [data-theme=system][data-app=flow], [data-theme=system] [data-app=flow]:not([data-theme]), [data-app=flow] [data-theme=system]:not([data-app]) {
+      --fr-accent: #74A6FF;
+      --fr-accent-hover: #94BBFF;
+      --fr-accent-soft: #17305F;
+      --fr-on-accent: #000D26;
+    }
+  }
+  @media (prefers-color-scheme: light) {
+    [data-theme=system] {
+      --fr-accent: #2657C4;
+      --fr-accent-hover: #1D469F;
+      --fr-accent-soft: #B9CCF3;
+      --fr-on-accent: #FFFFFF;
+    }
+    [data-theme=system] {
+      color-scheme: light;
+      --fr-clear: #FFFFFF;
+      --fr-frost: #E2EBF0;
+      --fr-shell: #E2EBF0;
+      --fr-over: #FFFFFF;
+      --fr-haze: rgba(255,255,255,.55);
+      --fr-haze-end: rgba(255,255,255,0);
+      --fr-haze-shell: rgba(255,255,255,.55);
+      --fr-line: rgba(28,66,84,.17);
+      --fr-edge: rgba(28,66,84,.30);
+      --fr-control: #667985;
+      --fr-lit: rgba(14,58,78,.66);
+      --fr-text: #0C181E;
+      --fr-text-2: #3E4F59;
+      --fr-text-3: #50616B;
+      --fr-ok: #136B43;
+      --fr-warn: #7A5200;
+      --fr-danger: #AD2236;
+      --fr-on-danger: #FFFFFF;
+      --fr-rest: rgba(28,66,84,.16);
+      --fr-hover: color-mix(in srgb, var(--fr-text) 7%, transparent);
+      --fr-press: color-mix(in srgb, var(--fr-text) 13%, transparent);
+      --fr-focus: #0C3444;
+      --fr-scrim: rgba(214,228,236,.70);
+      --fr-scrim-solid: rgba(214,228,236,.94);
+      --fr-shade: rgba(20,50,66,.24);
+    }
+    [data-theme=system][data-app=flow], [data-theme=system] [data-app=flow]:not([data-theme]), [data-app=flow] [data-theme=system]:not([data-app]) {
+      --fr-accent: #2657C4;
+      --fr-accent-hover: #1D469F;
+      --fr-accent-soft: #B9CCF3;
+      --fr-on-accent: #FFFFFF;
+    }
+  }
+
+  /* The person asked for more contrast: outlines and quiet text step up */
+  @media (prefers-contrast: more) {
+    :root, [data-theme=dark] {
+      --fr-line: #6A7982;
+      --fr-edge: #6A7982;
+      --fr-control: #E8F0F4;
+      --fr-lit: #E8F0F4;
+      --fr-text-2: #E8F0F4;
+      --fr-text-3: #E8F0F4;
+      --fr-focus: #E8F0F4;
+    }
+    [data-theme=light] {
+      --fr-line: #667985;
+      --fr-edge: #667985;
+      --fr-control: #0C181E;
+      --fr-lit: #0C181E;
+      --fr-text-2: #0C181E;
+      --fr-text-3: #0C181E;
+      --fr-focus: #0C181E;
+    }
+  }
+  @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+    [data-theme=system] {
+      --fr-line: #6A7982;
+      --fr-edge: #6A7982;
+      --fr-control: #E8F0F4;
+      --fr-lit: #E8F0F4;
+      --fr-text-2: #E8F0F4;
+      --fr-text-3: #E8F0F4;
+      --fr-focus: #E8F0F4;
+    }
+  }
+  @media (prefers-contrast: more) and (prefers-color-scheme: light) {
+    [data-theme=system] {
+      --fr-line: #667985;
+      --fr-edge: #667985;
+      --fr-control: #0C181E;
+      --fr-lit: #0C181E;
+      --fr-text-2: #0C181E;
+      --fr-text-3: #0C181E;
+      --fr-focus: #0C181E;
+    }
+  }
+
+  /* Paper is white: print always uses the light values */
+  @media print {
+    :root, [data-theme] {
+      color-scheme: light;
+      --fr-clear: #FFFFFF;
+      --fr-frost: #E2EBF0;
+      --fr-shell: #E2EBF0;
+      --fr-over: #FFFFFF;
+      --fr-haze: rgba(255,255,255,.55);
+      --fr-haze-end: rgba(255,255,255,0);
+      --fr-haze-shell: rgba(255,255,255,.55);
+      --fr-line: rgba(28,66,84,.17);
+      --fr-edge: rgba(28,66,84,.30);
+      --fr-control: #667985;
+      --fr-lit: rgba(14,58,78,.66);
+      --fr-text: #0C181E;
+      --fr-text-2: #3E4F59;
+      --fr-text-3: #50616B;
+      --fr-ok: #136B43;
+      --fr-warn: #7A5200;
+      --fr-danger: #AD2236;
+      --fr-on-danger: #FFFFFF;
+      --fr-rest: rgba(28,66,84,.16);
+      --fr-hover: color-mix(in srgb, var(--fr-text) 7%, transparent);
+      --fr-press: color-mix(in srgb, var(--fr-text) 13%, transparent);
+      --fr-focus: #0C3444;
+      --fr-scrim: rgba(214,228,236,.70);
+      --fr-scrim-solid: rgba(214,228,236,.94);
+      --fr-shade: rgba(20,50,66,.24);
+      --fr-accent: #2657C4;
+      --fr-accent-hover: #1D469F;
+      --fr-accent-soft: #B9CCF3;
+      --fr-on-accent: #FFFFFF;
+    }
+    [data-app=flow], [data-theme=dark][data-app=flow], [data-theme=dark] [data-app=flow]:not([data-theme]), [data-app=flow] [data-theme=dark]:not([data-app]), [data-theme=light][data-app=flow], [data-theme=light] [data-app=flow]:not([data-theme]), [data-app=flow] [data-theme=light]:not([data-app]), [data-theme=system][data-app=flow], [data-theme=system] [data-app=flow]:not([data-theme]), [data-app=flow] [data-theme=system]:not([data-app]) {
+      --fr-accent: #2657C4;
+      --fr-accent-hover: #1D469F;
+      --fr-accent-soft: #B9CCF3;
+      --fr-on-accent: #FFFFFF;
+    }
+  }
+}

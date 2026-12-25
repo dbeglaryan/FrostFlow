@@ -1,4 +1,4 @@
-"""Frostflow Download Manager — Professional CLI & REST API.
+"""FrostFlow Download Manager — Professional CLI & REST API.
 
 CLI Commands:
     frostflow download URL          Download a single URL
@@ -24,7 +24,6 @@ import json
 import logging
 import math
 import os
-import platform
 import secrets
 import shlex
 import ssl
@@ -55,7 +54,7 @@ from rich.progress import (
 from rich.table import Table
 from rich.tree import Tree
 
-from .config import Config, CONFIG_PATH, WINDOW_SETTINGS, expand_path
+from .config import DEFAULT_CONFIG, Config, CONFIG_PATH, WINDOW_SETTINGS, expand_path
 from .curl_import import parse_curl, parse_headers
 from .engine import ENGINE_HEADERS, DownloadError, PermanentDownloadError
 from .extractors import extract_entries, is_video_site
@@ -64,11 +63,9 @@ from .scraper import ScanError, SiteCrawler, WebsiteScanner
 from .state_manager import StateManager
 from .utils import (auto_organize_path, build_subfolder_from_rule, compute_file_hash, format_size,
                     format_speed, redact_log_record, strip_login)
+from .version import __version__, system_facts
 
 log = logging.getLogger("frostflow.api")
-
-# ── Version ──
-OMNI_VERSION = "3.0.0"
 
 # ── Exit Codes ──
 EXIT_SUCCESS = 0
@@ -84,17 +81,7 @@ err_console = Console(stderr=True)
 
 
 def _print_banner():
-    """Print the Frostflow startup banner."""
-    banner_text = (
-        "[bold cyan] ███████╗██████╗  ██████╗ ███████╗████████╗███████╗██╗      ██████╗ ██╗    ██╗[/]\n"
-        "[bold cyan] ██╔════╝██╔══██╗██╔═══██╗██╔════╝╚══██╔══╝██╔════╝██║     ██╔═══██╗██║    ██║[/]\n"
-        "[bold cyan] █████╗  ██████╔╝██║   ██║███████╗   ██║   █████╗  ██║     ██║   ██║██║ █╗ ██║[/]\n"
-        "[bold cyan] ██╔══╝  ██╔══██╗██║   ██║╚════██║   ██║   ██╔══╝  ██║     ██║   ██║██║███╗██║[/]\n"
-        "[bold cyan] ██║     ██║  ██║╚██████╔╝███████║   ██║   ██║     ███████╗╚██████╔╝╚███╔███╔╝[/]\n"
-        "[bold cyan] ╚═╝     ╚═╝  ╚═╝ ╚═════╝ ╚══════╝   ╚═╝   ╚═╝     ╚══════╝ ╚═════╝  ╚══╝╚══╝ [/]\n"
-        "[dim]Universal Download Engine[/]"
-    )
-    console.print(Panel(banner_text, border_style="cyan", padding=(0, 2)))
+    console.print(f"[bold]FrostFlow {__version__}[/]")
 
 
 # ── Output ──
@@ -1007,6 +994,8 @@ def _cli_config(args) -> int:
         except (json.JSONDecodeError, TypeError):
             parsed = value
 
+        if key not in DEFAULT_CONFIG:
+            return _error_panel("Unknown Setting", f"There is no setting called {key}.", EXIT_PARSE_ERROR)
         check = WINDOW_SETTINGS.get(key)
         if check and not check(expand_path(parsed) if key == "download_dir" else parsed):
             return _error_panel("Invalid Value", f"{value} is not a valid value for {key}.", EXIT_PARSE_ERROR)
@@ -1021,50 +1010,13 @@ def _cli_config(args) -> int:
 
 def _cli_version(args) -> int:
     """CLI: show version and system info."""
-    table = Table(show_header=False, box=box.SIMPLE, title="Frostflow — Universal Download Engine")
-    table.add_column(style="bold", width=18)
+    console.print(f"[bold]FrostFlow {__version__}[/]")
+    table = Table(show_header=False, box=None, pad_edge=False)
     table.add_column()
-
-    table.add_row("Frostflow Version", OMNI_VERSION)
-    table.add_row("Python", platform.python_version())
-
-    # yt-dlp version
-    try:
-        import yt_dlp
-        table.add_row("yt-dlp", yt_dlp.version.__version__)
-    except ImportError:
-        table.add_row("yt-dlp", "[dim]not installed[/]")
-
-    # ffmpeg
-    try:
-        result = subprocess.run(
-            ["ffmpeg", "-version"], capture_output=True, text=True, timeout=5
-        )
-        if result.returncode == 0:
-            ver_line = result.stdout.split("\n")[0]
-            table.add_row("ffmpeg", ver_line.split("version ")[-1].split(" ")[0] if "version" in ver_line else "installed")
-        else:
-            table.add_row("ffmpeg", "[dim]not found[/]")
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        table.add_row("ffmpeg", "[dim]not found[/]")
-
-    # aria2c
-    try:
-        result = subprocess.run(
-            ["aria2c", "--version"], capture_output=True, text=True, timeout=5
-        )
-        if result.returncode == 0:
-            ver_line = result.stdout.split("\n")[0]
-            table.add_row("aria2c", ver_line.replace("aria2 version ", ""))
-        else:
-            table.add_row("aria2c", "[dim]not found[/]")
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        table.add_row("aria2c", "[dim]not found[/]")
-
-    table.add_row("OS", f"{platform.system()} {platform.release()} ({platform.machine()})")
-    table.add_row("Config", CONFIG_PATH)
-
-    console.print(Panel(table, border_style="cyan"))
+    table.add_column(overflow="fold")
+    for name, value in [*system_facts(), ["Settings", CONFIG_PATH]]:
+        table.add_row(name, escape(value))
+    console.print(table)
     return EXIT_SUCCESS
 
 
@@ -1074,7 +1026,7 @@ def _cli_server(args) -> int:
     port = args.port
 
     _print_banner()
-    console.print(f"\n[bold]Starting REST API server[/]")
+    console.print("\n[bold]Starting REST API server[/]")
     console.print(f"[dim]Host:[/] {host}  [dim]Port:[/] {port}")
     console.print(f"[dim]Health:[/] http://{host}:{port}/api/health")
     source = "FROSTFLOW_API_TOKEN" if os.environ.get("FROSTFLOW_API_TOKEN") else API_TOKEN_PATH
@@ -1242,7 +1194,7 @@ def _find_job(request):
 async def handle_health(request):
     return web.json_response({
         "status": "ok",
-        "version": OMNI_VERSION,
+        "version": __version__,
         "active_downloads": len([j for j in _jobs().jobs() if j.status == "running"]),
     })
 
@@ -1362,7 +1314,7 @@ def start_api_server(host="127.0.0.1", port=8420):
     )
     for log_handler in logging.getLogger().handlers:
         log_handler.addFilter(redact_log_record)
-    log.info(f"Starting Frostflow REST API on {host}:{port}")
+    log.info(f"Starting FrostFlow REST API on {host}:{port}")
     app = create_api_app(load_api_token(), host)
     web.run_app(app, host=host, port=port, print=lambda msg: log.info(msg))
 
@@ -1375,7 +1327,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     """Build the comprehensive argparse CLI parser."""
     parser = argparse.ArgumentParser(
         prog="frostflow",
-        description="Frostflow — Universal Download Engine — high-performance multi-connection downloader",
+        description="FrostFlow downloads files, videos and playlists.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"

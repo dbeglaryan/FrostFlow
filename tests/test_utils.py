@@ -1,8 +1,6 @@
 """Tests for core/utils.py — format_size, format_speed, format_eta, categorization, etc."""
 
-import os
-import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from core.utils import (
     format_size,

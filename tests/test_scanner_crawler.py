@@ -202,9 +202,10 @@ def test_one_stray_byte_keeps_the_rest(site, kind):
 def test_window_scan_of_several_pages_keeps_the_good_ones(gui, site):
     site.pages.update({"/a": '<a href="/a.zip">x</a>', "/c": '<a href="/c.zip">x</a>'})
     gui.main._run_multi_scan([site.url + p for p in ("/a", "/missing", "/c")])
-    (_, found), = gui.eel.named("scan_results")
+    (_, found, _), = gui.eel.named("scan_results")
     assert sorted(r["filename"] for r in found) == ["a.zip", "c.zip"]
-    assert gui.eel.named("show_error") == [("1 of 3 pages could not be read",)]
+    (message,), = gui.eel.named("show_error")
+    assert message.startswith("1 of 3 pages could not be read") and "/missing: The site answered HTTP 404" in message
 
 
 # ── a page that cannot be read is an error, not an empty result ──

@@ -1,19 +1,27 @@
+import os
+import sys
+
+if sys.stderr is None:  # the packaged Windows program has no console, and a write to None would end it
+    _folder = os.path.join(os.path.expanduser("~"), ".frostflow")
+    os.makedirs(_folder, exist_ok=True)
+    sys.stdout = sys.stderr = open(os.path.join(_folder, "frostflow.log"), "w", encoding="utf-8", buffering=1)
+
 import eel
 import asyncio
 import collections
-import os
 import re
 import logging
 import traceback
 import time
 import threading
 from core import media, window_guard
-from core.config import Config
+from core.config import UI_PREFS, Config
 from core.curl_import import parse_curl
 from core.extractors import is_video_site
 from core.jobs import JobService
 from core.media import base_opts, safe_filename
 from core.media_files import clean_stale_workdirs
+from core.version import __version__, system_facts
 from core.runners import CONVERT_ARGS
 from core.scheduler import DownloadScheduler
 from core.utils import (format_size, auto_organize_path, build_subfolder_from_rule,
@@ -27,10 +35,11 @@ logging.basicConfig(
 )
 for _handler in logging.getLogger().handlers:
     _handler.addFilter(redact_log_record)
+logging.getLogger("geventwebsocket").setLevel(logging.WARNING)  # one line for every file of the page
 log = logging.getLogger("frostflow.main")
 
 # ── Globals ──
-eel.init("web")
+eel.init(os.path.join(os.path.dirname(os.path.abspath(__file__)), "web"))
 window_guard.install()
 cfg = Config().load()
 
@@ -251,29 +260,6 @@ def _run_post_hooks(filepath, url, file_hash=None, file_size=0, speed=0, duratio
             log.warning(f"Webhook failed: {e}")
 
 
-# ── Hash Verification ──
-
-_expected_hashes = {}  # download_id -> expected_hash_string
-
-
-@eel.expose
-def set_expected_hash(download_id, expected_hash):
-    """Set expected hash for verification after download."""
-    _expected_hashes[download_id] = expected_hash.strip().lower()
-    log.info(f"Hash verification set for {download_id}: {expected_hash[:16]}...")
-
-
-@eel.expose
-def verify_hash(download_id, actual_hash):
-    """Verify a download's hash against expected."""
-    expected = _expected_hashes.pop(download_id, None)
-    if not expected or not actual_hash:
-        return
-    actual = actual_hash.strip().lower()
-    match = actual == expected or actual.startswith(expected) or expected.startswith(actual)
-    ui.hash_verification_result(download_id, match, expected, actual)()
-
-
 # ── Eel Exposed Functions ──
 
 _AUTH_REQUIRED_SITES = {
@@ -438,19 +424,13 @@ def social_download_video(url):
         _start_video(url, "best", title="Downloading...")
 
 
-@eel.expose
-def social_extract_audio(url, format_type="mp3"):
-    """User chose 'Extract Audio' from the social media action picker."""
-    extract_audio(url, format_type)
-
-
 def _extract_playlist(url):
     """Extract all videos from a YouTube playlist and send to UI for selection.
 
     Runs on its own thread (_in_thread). A second thread only counts seconds, so
     a long playlist shows that it is still loading.
     """
-    ui.playlist_loading("Fetching video list…")()
+    ui.playlist_loading("Reading the list of videos", url)()
 
     result = {"videos": None, "title": "Playlist", "error": None, "expected": 0}
     done = threading.Event()
@@ -460,7 +440,7 @@ def _extract_playlist(url):
         while not done.wait(1):
             secs += 1
             if secs >= 3:
-                ui.playlist_loading(f"Loading large playlist… {secs}s elapsed")()
+                ui.playlist_loading(f"Reading a long list of videos, {secs} s so far", url)()
 
     _in_thread(show_elapsed)
     import yt_dlp
@@ -480,8 +460,7 @@ def _extract_playlist(url):
             info = ydl.extract_info(url, download=False)
 
         if not info:
-            result["error"] = "Failed to load playlist"
-            return ui.playlist_error(result["error"])()
+            return ui.playlist_error("The playlist could not be read.", url)()
 
         playlist_title = info.get("title", "Playlist")
 
@@ -534,16 +513,16 @@ def _extract_playlist(url):
         done.set()
 
     if result["error"]:
-        ui.playlist_error(f"Playlist load failed: {result['error']}")()
+        ui.playlist_error(f"The playlist could not be read: {result['error']}", url)()
         return
 
     videos = result["videos"] or []
     if not videos:
-        ui.playlist_error("No videos found in this playlist")()
+        ui.playlist_error("There are no videos in this playlist.", url)()
         return
 
     log.info(f"Playlist loaded: {result['title']} — {len(videos)} videos")
-    ui.show_playlist(result["title"], videos)()
+    ui.show_playlist(result["title"], videos, url)()
 
     # Detect silent truncation (e.g. an outdated yt-dlp that stops at 100 items).
     # A handful missing is normal (unavailable/deleted videos with ignoreerrors),
@@ -552,8 +531,8 @@ def _extract_playlist(url):
     if expected and len(videos) < expected * 0.9:
         log.warning(f"Playlist truncated: got {len(videos)} of {expected}")
         ui.show_error(
-            f"Loaded {len(videos)} of {expected} tracks. If many are missing, "
-            f"update yt-dlp (pip install -U yt-dlp) and reload the playlist."
+            f"This playlist has {expected} videos, but only {len(videos)} could be listed. "
+            "A newer version of yt-dlp may list all of them."
         )()
 
 
@@ -803,6 +782,12 @@ def cancel_download(download_id):
 
 
 @eel.expose
+def remove_download(download_id):
+    """Take an ended job off the list. A finished file is kept."""
+    return service().remove(download_id)
+
+
+@eel.expose
 def get_jobs():
     """Every job of this session plus unfinished ones from before, oldest first."""
     ui.load_jobs([job.snapshot() for job in service().jobs()])()
@@ -823,11 +808,8 @@ def get_settings():
         "read_browser_cookies": cfg.get("read_browser_cookies"),
         "webhook_url": cfg.get("webhook_url", ""),
         "auto_retry": cfg.get("auto_retry", False),
-        "max_retries": cfg.get("max_retries", 5),
         "ffmpeg_path": cfg.get("ffmpeg_path", ""),
-        "auto_compress": cfg.get("auto_compress", False),
         "compress_quality": cfg.get("compress_quality", "medium"),
-        "subtitle_lang": cfg.get("subtitle_lang", "none"),
     })()
 
 
@@ -839,6 +821,18 @@ def save_settings(settings):
         service().kick()  # a higher limit starts waiting jobs now
     log.info(f"Settings refused: {refused}" if refused else "Settings saved")
     return refused
+
+
+@eel.expose
+def get_ui_prefs():
+    """How the window looks and sounds. Kept here because the page has a new address at each start."""
+    return {key: cfg.get(key) if cfg.get(key) in allowed else allowed[0] for key, allowed in UI_PREFS.items()}
+
+
+@eel.expose
+def save_ui_pref(key, value):
+    """Keep one choice. False when it could not be stored."""
+    return value in UI_PREFS.get(key, ()) and cfg.save_only({key: value})
 
 
 @eel.expose
@@ -854,15 +848,10 @@ def browse_ffmpeg_folder():
             folder = filedialog.askdirectory(title="Select folder containing ffmpeg")
             root.destroy()
             if folder:
-                # Validate that the folder actually contains ffmpeg
-                ffmpeg_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
-                if os.path.isfile(os.path.join(folder, ffmpeg_name)):
-                    ui.set_ffmpeg_path(folder)()
-                else:
-                    ui.set_ffmpeg_path(folder)()
-                    ui.show_error("Warning: ffmpeg executable not found in the selected folder")()
+                ui.set_ffmpeg_path(os.path.normpath(folder))()  # the page saves it, which checks it
         except Exception as e:
             log.error(f"Folder picker error: {e}")
+            ui.show_error("The folder window could not be opened. Type the folder in the field.")()
     threading.Thread(target=_pick, daemon=True).start()
 
 
@@ -875,60 +864,26 @@ def get_history():
         ui.show_error(f"The history could not be read: {e}")()
 
 
-@eel.expose
-def export_history(format_type="csv"):
-    """Export download history as CSV or JSON."""
-    import csv, json
-
-    history = service().state.get_history_sync(1000)
-
-    if not history:
-        ui.show_error("No history to export")()
-        return
-
-    dest_dir = cfg.get("download_dir")
-
-    try:
-        if format_type == "json":
-            filepath = os.path.join(dest_dir, "frostflow_history.json")
-            with open(filepath, "w", encoding="utf-8") as f:
-                json.dump(history, f, indent=2, default=str)
-        else:
-            filepath = os.path.join(dest_dir, "frostflow_history.csv")
-            with open(filepath, "w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow(["URL", "Filename", "Size (bytes)", "Duration (s)", "Avg Speed (B/s)", "Completed At"])
-                for h in history:
-                    writer.writerow([
-                        h.get("url", ""),
-                        h.get("filename", ""),
-                        h.get("file_size", 0),
-                        round(h.get("duration", 0), 1),
-                        round(h.get("avg_speed", 0), 0),
-                        h.get("completed_at", ""),
-                    ])
-    except (IOError, OSError) as e:
-        log.error(f"Failed to write file: {e}")
-        ui.show_error(f"Export failed: {e}")()
-        return
-
-    log.info(f"History exported: {filepath}")
-    ui.history_exported(filepath, format_type, len(history))()
-
-
 # ── Website Resource Scanner ──
 
+def _reason(error):
+    """Text of an error for the page. A timeout has none of its own."""
+    if isinstance(error, (asyncio.TimeoutError, TimeoutError)):
+        return "The server did not answer in time"
+    return str(error) or type(error).__name__
+
+
 @eel.expose
-def scan_website(url):
-    """Scan a website for downloadable resources."""
+def scan_website(url, request_id=None):
+    """Scan a website for downloadable resources. The page gets request_id back with every answer."""
     url = _normalize_url(url)
     if not url:
         return
     log.info(f"Website scan requested: {url}")
-    _in_thread(_run_scan, url)
+    _in_thread(_run_scan, url, request_id)
 
 
-def _run_scan(url):
+def _run_scan(url, request_id=None):
     """Run the website scanner in a background thread."""
     from core.scraper import WebsiteScanner
 
@@ -940,34 +895,34 @@ def _run_scan(url):
 
         def on_progress(data):
             try:
-                ui.scan_progress(data)()
+                ui.scan_progress(data, request_id)()
             except Exception:
                 pass
 
         resources = loop.run_until_complete(scanner.scan(progress_callback=on_progress))
 
         # Send results to UI
-        ui.scan_results(url, resources)()
+        ui.scan_results(url, resources, request_id)()
         log.info(f"Scan complete: {len(resources)} resources found on {url}")
 
     except Exception as e:
         log.error(f"Website scan failed: {e}\n{traceback.format_exc()}")
-        ui.scan_error(str(e))()
+        ui.scan_error(_reason(e), request_id)()
     finally:
         loop.close()
 
 
 @eel.expose
-def crawl_website(url, max_depth=3, max_pages=500):
+def crawl_website(url, max_depth=3, max_pages=500, request_id=None):
     """Crawl a website to discover all pages."""
     url = _normalize_url(url)
     if not url:
         return
     log.info(f"Site crawl requested: {url} (depth={max_depth}, max={max_pages})")
-    _in_thread(_run_crawl, url, int(max_depth), int(max_pages))
+    _in_thread(_run_crawl, url, int(max_depth), int(max_pages), request_id)
 
 
-def _run_crawl(url, max_depth, max_pages):
+def _run_crawl(url, max_depth, max_pages, request_id=None):
     """Run the site crawler in a background thread."""
     from core.scraper import SiteCrawler
 
@@ -979,33 +934,33 @@ def _run_crawl(url, max_depth, max_pages):
 
         def on_progress(data):
             try:
-                ui.crawl_progress(data)()
+                ui.crawl_progress(data, request_id)()
             except Exception:
                 pass
 
         pages = loop.run_until_complete(crawler.crawl(progress_callback=on_progress))
 
         # Send results to UI
-        ui.crawl_results(url, pages)()
+        ui.crawl_results(url, pages, request_id)()
         log.info(f"Crawl complete: {len(pages)} pages found on {url}")
 
     except Exception as e:
         log.error(f"Site crawl failed: {e}\n{traceback.format_exc()}")
-        ui.crawl_error(str(e))()
+        ui.crawl_error(_reason(e), request_id)()
     finally:
         loop.close()
 
 
 @eel.expose
-def scan_selected_pages(page_urls):
+def scan_selected_pages(page_urls, request_id=None):
     """Scan multiple pages for downloadable resources."""
     if not page_urls:
         return
     log.info(f"Multi-page scan requested: {len(page_urls)} pages")
-    _in_thread(_run_multi_scan, page_urls)
+    _in_thread(_run_multi_scan, page_urls, request_id)
 
 
-def _run_multi_scan(page_urls):
+def _run_multi_scan(page_urls, request_id=None):
     """Scan multiple pages and aggregate results."""
     from core.scraper import WebsiteScanner
 
@@ -1024,7 +979,7 @@ def _run_multi_scan(page_urls):
                     "current_page": i + 1,
                     "total_pages": len(page_urls),
                     "current_url": url,
-                })()
+                }, request_id)()
             except Exception:
                 pass
 
@@ -1032,7 +987,7 @@ def _run_multi_scan(page_urls):
                 resources = loop.run_until_complete(WebsiteScanner(url).scan())
             except Exception as e:  # one bad page must not lose the others
                 log.warning(f"Skipped {url}: {type(e).__name__}: {e}")
-                failed.append(url)
+                failed.append(f"{url}: {_reason(e)}")
                 continue
 
             for r in resources:
@@ -1042,14 +997,17 @@ def _run_multi_scan(page_urls):
                     r["source_page"] = url
                     all_resources.append(r)
 
-        ui.scan_results(page_urls[0] if page_urls else "", all_resources)()
+        if len(failed) == len(page_urls):
+            ui.scan_error(f"None of the pages could be read. The first one is {failed[0]}", request_id)()
+            return
+        ui.scan_results(page_urls[0], all_resources, request_id)()
         if failed:
-            ui.show_error(f"{len(failed)} of {len(page_urls)} pages could not be read")()
+            ui.show_error(f"{len(failed)} of {len(page_urls)} pages could not be read. The first one is {failed[0]}")()
         log.info(f"Multi-page scan complete: {len(all_resources)} resources from {len(page_urls)} pages")
 
     except Exception as e:
         log.error(f"Multi-page scan failed: {e}\n{traceback.format_exc()}")
-        ui.scan_error(str(e))()
+        ui.scan_error(_reason(e), request_id)()
     finally:
         loop.close()
 
@@ -1134,16 +1092,6 @@ def _run_compress(download_id, filepath, quality):
         ui.compression_failed(download_id, f"Compression failed: {e}", False)()
 
 
-@eel.expose
-def get_compression_capabilities():
-    """Check what compression tools are available."""
-    from core.compressor import is_ffmpeg_available, is_pillow_available
-    return {
-        "ffmpeg": is_ffmpeg_available(),
-        "pillow": is_pillow_available(),
-    }
-
-
 # ── Cookie Extraction ──
 
 @eel.expose
@@ -1154,12 +1102,7 @@ def extract_browser_cookies(browser=""):
 
 
 def _run_cookie_extract(browser):
-    """Run cookie extraction in background thread.
-
-    Chrome v127+ uses App-Bound Encryption (v20) which can't be decrypted
-    externally. We retry the copy multiple times (the lock is intermittent)
-    and fall back to helpful guidance if decryption fails.
-    """
+    """Make cookies.txt from a browser, on its own thread. The user asked for it with a button."""
     try:
         from core.cookie_extractor import extract_cookies, get_available_browsers
         import time as _time
@@ -1170,7 +1113,7 @@ def _run_cookie_extract(browser):
             if not accessible:
                 ui.cookies_extracted(
                     False,
-                    "No browser cookie DB found. Make sure Chrome, Edge, or Firefox is installed.",
+                    "No Chrome, Edge, Brave or Firefox was found on this computer.",
                     "", 0,
                 )()
                 return
@@ -1178,17 +1121,16 @@ def _run_cookie_extract(browser):
 
         # Retry a few times — Chrome's lock on the Cookies file is intermittent
         cookie_path = None
-        last_error = ""
         for attempt in range(5):
             try:
                 cookie_path = extract_cookies(browser=browser)
                 if cookie_path and os.path.exists(cookie_path):
                     break
-            except RuntimeError as e:
-                last_error = str(e)
+            except RuntimeError as e:  # the browser holds the file now and then
+                log.debug(f"Attempt {attempt + 1}: {e}")
                 _time.sleep(0.5)
             except Exception as e:
-                last_error = str(e)
+                log.warning(f"The cookies of {browser} could not be read: {e}")
                 break
 
         if cookie_path and os.path.exists(cookie_path):
@@ -1201,26 +1143,22 @@ def _run_cookie_extract(browser):
                 return
 
             if count > 0:
-                cfg.set("cookie_file", cookie_path)
-                cfg.save()
+                cfg.save_only({"cookie_file": cookie_path})
                 media.forget_browser()
                 ui.cookies_extracted(True, "Cookies extracted successfully", cookie_path, count)()
                 log.info(f"Extracted {count} cookies to {cookie_path}")
             else:
                 ui.cookies_extracted(
                     False,
-                    f"Cookies file created but 0 cookies decrypted. "
-                    f"Chrome v127+ uses App-Bound Encryption that blocks external access. "
-                    f"Install the 'Get cookies.txt LOCALLY' extension in Chrome, "
-                    f"visit the site you need (Instagram, YouTube), and export cookies manually.",
+                    f"{browser.capitalize()} did not give its cookies away. Export a cookies.txt file "
+                    "with a browser extension and enter its path above.",
                     "", 0,
                 )()
         else:
             ui.cookies_extracted(
                 False,
-                f"Could not access {browser} cookies (browser has file locked). "
-                f"Try closing {browser} first, or use the 'Get cookies.txt LOCALLY' "
-                f"Chrome extension to export cookies manually.",
+                f"The cookies of {browser.capitalize()} could not be read. Close the browser and try again, or "
+                "export a cookies.txt file with a browser extension and enter its path above.",
                 "", 0,
             )()
 
@@ -1285,10 +1223,13 @@ def run_scheduled_now(schedule_id):
 
 @eel.expose
 def open_folder(download_id=None):
-    """Open the download folder in the system file explorer."""
+    """Open the folder of a finished download, or the download folder, in the file manager."""
     import subprocess
-    import sys
-    folder = cfg.get("download_dir")
+    row = service().state.get_download_sync(download_id) if download_id else None
+    folder = os.path.dirname(row["filepath"]) if row and row.get("filepath") else cfg.get("download_dir")
+    if not os.path.isdir(folder):
+        ui.show_error(f"This folder is not there: {folder}")()
+        return
     try:
         if sys.platform == "win32":
             os.startfile(folder)
@@ -1298,12 +1239,13 @@ def open_folder(download_id=None):
             subprocess.Popen(["xdg-open", folder])
     except Exception as e:
         log.warning(f"Could not open folder: {e}")
+        ui.show_error(f"The folder could not be opened: {folder}")()
 
 
 @eel.expose
 def open_file(download_id):
     """Open a downloaded file with the system's default application."""
-    import sys, subprocess
+    import subprocess
     dl = service().state.get_download_sync(download_id)
 
     if not dl or not dl.get("filepath"):
@@ -1324,17 +1266,18 @@ def open_file(download_id):
             subprocess.Popen(["xdg-open", filepath])
     except Exception as e:
         log.warning(f"Failed to open file: {e}")
+        ui.show_error(f"No program could open this file: {os.path.basename(filepath)}")()
 
 
 # ── HTML Analyzer ──
 
 @eel.expose
-def analyze_html(html, source_url=""):
+def analyze_html(html, source_url="", request_id=None):
     """Analyze raw HTML for downloadable resources, embedded players, and security info."""
-    _in_thread(_run_analyze, html, source_url)
+    _in_thread(_run_analyze, html, source_url, request_id)
 
 
-def _run_analyze(html, source_url):
+def _run_analyze(html, source_url, request_id=None):
     try:
         from core.html_analyzer import HTMLAnalyzer
         analyzer = HTMLAnalyzer()
@@ -1350,10 +1293,10 @@ def _run_analyze(html, source_url):
         # Remap embed fields for JS compatibility
         for p in mapped["players"]:
             p["embed_url"] = p.pop("url", p.get("embed_url", ""))
-        ui.analysis_results(mapped)()
+        ui.analysis_results(mapped, request_id)()
     except Exception as e:
         log.error(f"HTML analysis failed: {e}\n{traceback.format_exc()}")
-        ui.analysis_results({"resources": [], "players": [], "security": [], "meta": {}, "error": str(e)})()
+        ui.analysis_results({"resources": [], "players": [], "security": [], "meta": {}, "error": _reason(e)}, request_id)()
 
 
 # ── cURL Import ──
@@ -1380,24 +1323,24 @@ def import_curl(curl_command):
 # ── Request Inspector ──
 
 @eel.expose
-def inspect_url(url):
+def inspect_url(url, request_id=None):
     """Probe a URL and return detailed info about the server response."""
     url = _normalize_url(url)
     if not url:
         return
 
     log.info(f"Inspecting URL: {url}")
-    _in_thread(_run_inspect, url)
+    _in_thread(_run_inspect, url, request_id)
 
 
-def _run_inspect(url):
+def _run_inspect(url, request_id=None):
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:
         result = loop.run_until_complete(_async_inspect(url))
-        ui.inspection_results(result)()
+        ui.inspection_results(result, request_id)()
     except Exception as e:
-        ui.inspection_results({"error": str(e)})()
+        ui.inspection_results({"error": _reason(e)}, request_id)()
     finally:
         loop.close()
 
@@ -1438,7 +1381,7 @@ async def _async_inspect(url):
                     result["content_length_formatted"] = "Unknown"
 
                 result["accepts_ranges"] = resp.headers.get("Accept-Ranges", "").lower() == "bytes"
-                result["server"] = resp.headers.get("Server", "Unknown")
+                result["server"] = resp.headers.get("Server", "")
 
                 # Collect redirect history
                 for r in resp.history:
@@ -1459,48 +1402,9 @@ async def _async_inspect(url):
                                 issuer_parts = [v for pair in cert['issuer'] for k, v in pair]
                                 result["ssl_issuer"] = ", ".join(issuer_parts)
     except Exception as e:
-        result["error"] = str(e)
+        result["error"] = _reason(e)
 
     return result
-
-
-# ── Clipboard Monitor ──
-
-_clipboard_seen = set()
-_clipboard_active = False
-
-
-@eel.expose
-def toggle_clipboard_monitor():
-    """Toggle clipboard URL monitoring on/off."""
-    global _clipboard_active
-    _clipboard_active = not _clipboard_active
-    log.info(f"Clipboard monitor: {'ON' if _clipboard_active else 'OFF'}")
-
-    if _clipboard_active:
-        eel.spawn(_clipboard_loop)
-
-
-def _clipboard_loop():
-    """Poll clipboard for URLs and auto-download them."""
-    import pyperclip
-    global _clipboard_active
-
-    while _clipboard_active:
-        try:
-            text = pyperclip.paste()
-            if text and text not in _clipboard_seen:
-                _clipboard_seen.add(text)
-                # Check for URLs in clipboard
-                urls = re.findall(r'https?://[^\s<>"\']+', text)
-                for url in urls:
-                    if url not in _clipboard_seen:
-                        _clipboard_seen.add(url)
-                        log.info(f"Clipboard detected: {url}")
-                        trigger_download(url)
-        except Exception:
-            pass
-        eel.sleep(2.0)
 
 
 # ── Audio And Transcripts ──
@@ -1555,54 +1459,7 @@ def get_about_info():
 
 
 def _run_about():
-    import platform, sys
-    info = {
-        "version": "3.0.0",
-        "python": sys.version.split()[0],
-        "platform": f"{platform.system()} {platform.release()}",
-        "arch": platform.machine(),
-    }
-    # yt-dlp version
-    try:
-        import yt_dlp
-        info["ytdlp"] = yt_dlp.version.__version__
-    except Exception:
-        info["ytdlp"] = "Not installed"
-    # ffmpeg
-    try:
-        import subprocess
-        from core.compressor import _get_ffmpeg_exe
-        r = subprocess.run([_get_ffmpeg_exe("ffmpeg"), "-version"], capture_output=True, text=True, timeout=5)
-        info["ffmpeg"] = r.stdout.split('\n')[0].split(' ')[2] if r.returncode == 0 else "Not found"
-    except Exception:
-        info["ffmpeg"] = "Not found"
-    # aria2c
-    try:
-        import subprocess
-        r = subprocess.run(["aria2c", "--version"], capture_output=True, text=True, timeout=5)
-        info["aria2c"] = r.stdout.split('\n')[0].split(' ')[-1] if r.returncode == 0 else "Not found"
-    except Exception:
-        import glob
-        # Check winget install location
-        winget_pattern = os.path.expanduser("~/AppData/Local/Microsoft/WinGet/Packages/aria2*/*/aria2c.exe")
-        matches = glob.glob(winget_pattern)
-        info["aria2c"] = "Installed (WinGet)" if matches else "Not found"
-
-    ui.show_about(info)()
-
-
-# ── Duplicate Detection ──
-
-@eel.expose
-def check_duplicate(url, filename=""):
-    """Check if a URL or filename has been downloaded before."""
-    history = service().state.get_history_sync(200)
-
-    for h in history:
-        if h.get("url") == strip_login(url) or (filename and h.get("filename") == filename):
-            ui.duplicate_detected(url, h.get("filename", ""), h.get("completed_at", 0))()
-            return True
-    return False
+    ui.show_about({"version": __version__, "facts": system_facts()})()
 
 
 # ── Speed Test ──
@@ -1691,7 +1548,6 @@ def get_download_stats():
             "peak_speed_formatted": "0 B/s",
             "total_duration": 0,
             "top_domains": [],
-            "by_date": [],
         })()
         return
 
@@ -1713,18 +1569,6 @@ def get_download_stats():
             pass
     top_domains = [{"domain": d, "count": c} for d, c in domains.most_common(5)]
 
-    # Downloads by date (last 30 days)
-    from collections import defaultdict
-    import time as _time
-    by_date = defaultdict(int)
-    now = _time.time()
-    for h in history:
-        completed = h.get("completed_at", 0) or 0
-        if completed > now - 30 * 86400:  # Last 30 days
-            date_str = _time.strftime("%m/%d", _time.localtime(completed))
-            by_date[date_str] += 1
-    by_date_list = [{"date": d, "count": c} for d, c in sorted(by_date.items())]
-
     stats = {
         "total_downloads": len(history),
         "total_bytes": total_bytes,
@@ -1735,7 +1579,6 @@ def get_download_stats():
         "peak_speed_formatted": format_size(int(peak_speed)) + "/s" if peak_speed > 0 else "0 B/s",
         "total_duration": round(total_duration),
         "top_domains": top_domains,
-        "by_date": by_date_list,
     }
 
     ui.show_download_stats(stats)()
@@ -1761,9 +1604,7 @@ def _stop_background():
 
 
 def start_gui():
-    log.info("=" * 50)
-    log.info("  Frostflow — Universal Download Engine v3.0")
-    log.info("=" * 50)
+    log.info(f"FrostFlow {__version__}")
     clean_stale_workdirs(cfg.get("download_dir"))
     _start_background()
     options = {"size": (1200, 800), "host": "127.0.0.1", "port": 0,
@@ -1780,5 +1621,31 @@ def start_gui():
         _stop_background()
 
 
+def self_check():
+    """Can this installation serve its page? Opens no window. Exit code 0 when all is well."""
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+
+    def read_page(port):
+        for name in ("index.html", "eel.js", "app.js", "frost/frost.css", "frost/marks/flow-24.png"):
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/{name}", timeout=10).read()
+        return ", ".join(f"{name} {value}" for name, value in system_facts())
+    try:
+        service()
+        eel.start("index.html", mode=None, host="127.0.0.1", port=0, block=False)
+        answer = ThreadPoolExecutor().submit(read_page, eel._start_args["port"])
+        while not answer.done():  # the server answers from this loop
+            eel.sleep(0.05)
+        print(f"FrostFlow {__version__} works: {answer.result()}")
+        return 0
+    except Exception:
+        log.exception("The check failed")
+        return 1
+
+
 if __name__ == "__main__":
+    if "--check" in sys.argv[1:]:
+        code = self_check()
+        sys.stdout.flush()
+        os._exit(code)  # Eel's server has no way to stop
     start_gui()

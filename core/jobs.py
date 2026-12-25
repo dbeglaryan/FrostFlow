@@ -104,7 +104,7 @@ class Job:
             "download_id": self.id, "kind": self.kind, "url": self.shown_url,
             "title": self.result.get("filename") or self.title,
             "status": self.status, "error": self.error, "error_kind": self.error_kind,
-            "can_pause": self.can_pause, "progress": self.progress,
+            "can_pause": self.can_pause, "progress": self.progress, "ended_at": self.ended_at,
             **{k: self.result.get(k) for k in ("filename", "filepath", "size", "hash")},
         }
 
@@ -235,6 +235,17 @@ class JobService:
             elif not self._claim(job):  # never delete a file another process writes to
                 return False
             self._finish_cancel(job)
+            return True
+
+    def remove(self, job_id):
+        """Take an ended job off the list. A finished file stays, an unfinished one is deleted."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or job.status in LIVE:
+                return False
+            if job.status not in ("completed", "cancelled") and not self.cancel(job_id):
+                return False
+            del self._jobs[job_id]
             return True
 
     def get(self, job_id):

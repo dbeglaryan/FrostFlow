@@ -1,0 +1,92 @@
+/* Frost for Tailwind 4. Version 1.1.0. Made by build.mjs from tokens.json. Do not edit it by hand.
+
+   In your main style sheet, in this order:
+     @import "./frost/frost-tailwind.css";
+     @import "tailwindcss";
+     @import "./frost/frost-tokens.css";
+     @import "./frost/frost.css";
+   Then write bg-frost, text-text-2, border-edge, rounded-panel, text-title, h-control, max-w-page.
+   The first line below sets the order: Tailwind's reset, then Frost, then your utilities on top. */
+
+@layer theme, base, frost, components, utilities;
+
+@custom-variant dark {
+  &:where([data-theme=dark], [data-theme=dark] *) { @slot; }
+  @media (prefers-color-scheme: dark) {
+    &:where([data-theme=system], [data-theme=system] *) { @slot; }
+  }
+}
+
+@theme inline {
+  --color-clear: var(--fr-clear);
+  --color-frost: var(--fr-frost);
+  --color-shell: var(--fr-shell);
+  --color-over: var(--fr-over);
+  --color-haze: var(--fr-haze);
+  --color-haze-end: var(--fr-haze-end);
+  --color-haze-shell: var(--fr-haze-shell);
+  --color-line: var(--fr-line);
+  --color-edge: var(--fr-edge);
+  --color-control: var(--fr-control);
+  --color-lit: var(--fr-lit);
+  --color-text: var(--fr-text);
+  --color-text-2: var(--fr-text-2);
+  --color-text-3: var(--fr-text-3);
+  --color-ok: var(--fr-ok);
+  --color-warn: var(--fr-warn);
+  --color-danger: var(--fr-danger);
+  --color-on-danger: var(--fr-on-danger);
+  --color-rest: var(--fr-rest);
+  --color-hover: var(--fr-hover);
+  --color-press: var(--fr-press);
+  --color-focus: var(--fr-focus);
+  --color-scrim: var(--fr-scrim);
+  --color-scrim-solid: var(--fr-scrim-solid);
+  --color-shade: var(--fr-shade);
+  --color-accent: var(--fr-accent);
+  --color-accent-hover: var(--fr-accent-hover);
+  --color-accent-soft: var(--fr-accent-soft);
+  --color-on-accent: var(--fr-on-accent);
+  --font-sans: var(--fr-font-sans);
+  --font-mono: var(--fr-font-mono);
+  --text-small: var(--fr-text-size-small);
+  --text-small--line-height: var(--fr-line-small);
+  --text-note: var(--fr-text-size-note);
+  --text-note--line-height: var(--fr-line-note);
+  --text-body: var(--fr-text-size-body);
+  --text-body--line-height: var(--fr-line-body);
+  --text-title: var(--fr-text-size-title);
+  --text-title--line-height: var(--fr-line-title);
+  --text-large: var(--fr-text-size-large);
+  --text-large--line-height: var(--fr-line-large);
+  --text-hero: var(--fr-text-size-hero);
+  --text-hero--line-height: var(--fr-line-hero);
+  --font-weight-regular: var(--fr-weight-regular);
+  --font-weight-medium: var(--fr-weight-medium);
+  --font-weight-strong: var(--fr-weight-strong);
+  --radius-check: var(--fr-corner-check);
+  --radius-small: var(--fr-corner-small);
+  --radius-control: var(--fr-corner-control);
+  --radius-panel: var(--fr-corner-panel);
+  --radius-sweep: var(--fr-corner-sweep);
+  --spacing-small: var(--fr-height-small);
+  --spacing-control: var(--fr-height-control);
+  --spacing-large: var(--fr-height-large);
+  --spacing-row: var(--fr-height-row);
+  --spacing-bar: var(--fr-height-bar);
+  --container-side: var(--fr-width-side);
+  --container-rail: var(--fr-width-rail);
+  --container-page: var(--fr-width-page);
+  --container-text: var(--fr-width-text);
+  --container-dialog: var(--fr-width-dialog);
+  --container-setting: var(--fr-width-setting);
+  --container-inspector: var(--fr-width-inspector);
+  --ease-frost: var(--fr-ease);
+  --shadow-over: var(--fr-shadow) var(--fr-shade);
+}
+
+/* Breakpoints cannot be variables. Write max-narrow: and max-middle: for the smaller side. */
+@theme {
+  --breakpoint-narrow: 47.5rem;
+  --breakpoint-middle: 61.25rem;
+}

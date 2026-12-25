@@ -9,7 +9,7 @@
         ... download res.base + "/any/name.bin" ...
 
 Everything on a Resource can be changed while the server runs. Faults in `faults`
-are used up in order, one per data request. The one-byte range that Frostflow sends
+are used up in order, one per data request. The one-byte range that FrostFlow sends
 as a probe never uses up a fault.
 
 Run `python tests/fault_server.py` to try the app against it by hand.

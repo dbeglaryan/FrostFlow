@@ -1,4 +1,4 @@
-"""Download scheduler for Frostflow.
+"""Download scheduler for FrostFlow.
 
 Supports one-time and recurring scheduled downloads with persistent JSON
 storage and a background check thread. Uses the singleton pattern consistent
@@ -8,7 +8,6 @@ with StateManager and Config.
 import os
 import json
 import uuid
-import time
 import threading
 import logging
 from datetime import datetime, timedelta, timezone

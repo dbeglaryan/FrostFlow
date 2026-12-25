@@ -12,7 +12,7 @@ import json
 import logging
 import re
 from typing import Any
-from urllib.parse import urljoin, urlparse, parse_qs
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup, Comment
 

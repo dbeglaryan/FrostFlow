@@ -1,4 +1,4 @@
-"""Shared fixtures for the Frostflow test suite."""
+"""Shared fixtures for the FrostFlow test suite."""
 
 import importlib
 import json
@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 # Before any core import: the paths in core are fixed at import time. After this,
 # no test can read or write the developer's real ~/.frostflow.
+REAL_ENV = dict(os.environ)  # a browser cannot start without the real one
 _HOME = tempfile.mkdtemp(prefix="frostflow-tests-")
 os.environ["HOME"] = os.environ["USERPROFILE"] = _HOME
 

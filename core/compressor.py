@@ -1,4 +1,4 @@
-"""Media compression module for Frostflow.
+"""Media compression module for FrostFlow.
 
 Provides video compression (via ffmpeg) and image compression (via Pillow)
 with batch operations and stats tracking. Both dependencies are optional.
@@ -22,6 +22,9 @@ from core.config import Config
 from core.utils import move_no_replace
 
 logger = logging.getLogger(__name__)
+
+
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # or Windows opens a black window for each ffmpeg
 
 
 def _get_ffmpeg_exe(name: str = "ffmpeg") -> str:
@@ -50,7 +53,7 @@ def _get_ffmpeg_exe(name: str = "ffmpeg") -> str:
     try:
         if os.name == "nt":
             result = subprocess.run(
-                ["where", name], capture_output=True, text=True, timeout=5
+                ["where", name], capture_output=True, text=True, timeout=5, creationflags=NO_WINDOW
             )
         else:
             result = subprocess.run(
@@ -199,7 +202,7 @@ def run_ffmpeg(args: list, timeout: float = FFMPEG_TIMEOUT, on_start=None):
             raise RuntimeError("FrostFlow is closing")
         proc = subprocess.Popen(
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            encoding="utf-8", errors="replace",
+            encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
         )
         _running.add(proc)
     try:
@@ -225,7 +228,8 @@ def _probe_video(input_path: str) -> dict:
         str(input_path),
     ]
     try:
-        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30,
+                                creationflags=NO_WINDOW)
         if result.returncode == 0:
             return json.loads(result.stdout)
     except (subprocess.TimeoutExpired, json.JSONDecodeError, FileNotFoundError):
@@ -238,7 +242,7 @@ def _supports_hevc() -> bool:
     try:
         result = subprocess.run(
             [_get_ffmpeg_exe("ffmpeg"), "-hide_banner", "-encoders"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW,
         )
         output = result.stdout + result.stderr
         return "libx265" in output

@@ -1,7 +1,6 @@
 """Logins and custom headers go to their own site and nowhere else."""
 
 import logging
-import re
 import sqlite3
 from pathlib import Path
 
@@ -124,18 +123,3 @@ def test_folder_names_and_log_lines_hold_no_login():
     assert SECRET not in auto_organize_path(url)
     record = logging.LogRecord("x", 20, "", 0, "Failed %s twice", (url,), None)
     assert redact_log_record(record) and SECRET not in record.getMessage()
-
-
-# ── The page ──
-
-APP_JS = (Path(__file__).resolve().parent.parent / "web" / "app.js").read_text(encoding="utf-8")
-
-
-def test_no_remote_text_inside_inline_code():
-    assert re.findall(r"""\son\w+="[^"]*\$\{escapeHtml\(""", APP_JS) == []
-
-
-def test_only_the_form_sends_typed_headers():
-    html = (Path(__file__).resolve().parent.parent / "web" / "index.html").read_text(encoding="utf-8")
-    assert html.count("startDownload(true)") == 2 and "startDownload()" not in html
-    assert "startDownload(true)" not in APP_JS

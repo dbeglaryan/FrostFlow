@@ -456,14 +456,14 @@ def test_old_quality_names_are_carried_over(tmp_path, monkeypatch, stored, used)
 def test_settings_round_trip(page, tmp_path, monkeypatch):
     monkeypatch.setattr("core.config.CONFIG_PATH", str(tmp_path / "config.json"))
     monkeypatch.setattr(main, "cfg", Config().load())
-    main.save_settings({"compress_quality": "low", "subtitle_lang": "fr", "auto_compress": True})
+    main.save_settings({"compress_quality": "low", "auto_retry": True})
     main.get_settings()
     shown = page.named("load_settings")[0][0]
-    assert (shown["compress_quality"], shown["subtitle_lang"], shown["auto_compress"]) == ("low", "fr", True)
+    assert (shown["compress_quality"], shown["auto_retry"]) == ("low", True)
 
 
 def test_page_offers_only_known_quality_names():
     import re
     html = open("web/index.html", encoding="utf-8").read()
-    select = re.search(r'id="settCompressQuality".*?</select>', html, re.S).group(0)
+    select = re.search(r'id="set-compress_quality".*?</select>', html, re.S).group(0)
     assert set(re.findall(r'value="(\w+)"', select)) == set(compressor.VIDEO_QUALITY_PRESETS)

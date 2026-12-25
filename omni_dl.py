@@ -1,4 +1,4 @@
-"""Frostflow Download Manager — CLI entry point.
+"""FrostFlow Download Manager — CLI entry point.
 
 Usage:
     frostflow download https://example.com/file.zip

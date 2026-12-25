@@ -1,6 +1,5 @@
 """Tests for core/extractors.py — is_video_site, is_direct_download."""
 
-import pytest
 from core.extractors import is_video_site, is_direct_download
 
 
