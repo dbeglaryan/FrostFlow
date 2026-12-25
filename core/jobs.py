@@ -65,6 +65,9 @@ class Job:
         self.salvage = None       # set by a runner: save files that did finish, return their paths
         self.work = None          # private folder of a yt-dlp job. Kept for automatic retries
         self.done = threading.Event()  # set whenever the job is not queued or running
+        self.failure = None       # the exception behind the status "failed"
+        self.created_at = time.time()
+        self.ended_at = None
         self.owner = None
         self._listener = None
 
@@ -284,7 +287,7 @@ class JobService:
         return "local" if job.kind in _LOCAL_KINDS else "net"
 
     def _enqueue(self, job):
-        job.stop = job.on_stop = job.error_kind = None
+        job.stop = job.on_stop = job.error_kind = job.failure = None
         job.stop_event.clear()
         job.done.clear()
         job.progress = {}
@@ -306,6 +309,7 @@ class JobService:
                 # Never stop here: the job would hold its slot and look alive for ever
                 log.error(f"Could not save the state of job {job.id}: {e}")
             if status not in LIVE:
+                job.ended_at = time.time()
                 job.done.set()
             self._on_change(job)
 
@@ -327,7 +331,7 @@ class JobService:
         except JobStopped:
             status = "paused"
         except Exception as e:
-            error = strip_login(str(e)) or type(e).__name__
+            error, job.failure = strip_login(str(e)) or type(e).__name__, e
             job.error_kind = "web_page" if isinstance(e, WebPageError) else None
             log.error(f"Job {job.id} ({job.kind}) failed: {error}", exc_info=not isinstance(e, PermanentDownloadError))
         finally:

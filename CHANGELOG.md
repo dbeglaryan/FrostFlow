@@ -25,6 +25,43 @@
 - Convert never overwrites an existing file, and its menu opens
 - Compression quality set in Settings now works. Old values are carried over
 
+### Window
+- "Simultaneous downloads" works. Waiting downloads can be paused and cancelled
+- The window keeps answering during lookups, scans, downloads and conversions
+- Pause and Cancel take effect within a second for files. The card says so only once it is true
+- Resume and Retry continue the same download with its own link, headers, format and folder
+- Unfinished downloads are listed after a restart. Reloading the window stops nothing, and closing it asks first
+- Scheduled downloads run, also after a restart. Missed ones are listed and start only when you say so
+- Several video links wait for their quality choice one after the other
+- Reading the cookies of your browsers is off until you turn it on in Settings
+- Headers typed in the form go with that one download only
+- Webhooks and hooks run once per finished file, with its final path
+- Other web pages cannot use the window's local server, and text from web pages can no longer run as code
+
+### REST server: this breaks existing scripts
+- It listens on `127.0.0.1` only. Pass `--host` to let other devices in
+- Every request needs the token from `~/.frostflow/api_token` or `FROSTFLOW_API_TOKEN`
+- It writes only inside `download_dir`
+- Cancel stops the transfer and deletes the partial file. New: pause and resume
+- Video links go to yt-dlp in place of saving the web page
+
+### Command line and scanner
+- Headers and the cURL proxy are really sent. They are dropped when a redirect leaves the site
+- New `--format`. Video quality is the best available by default, where it often was 360p before. Merging needs ffmpeg
+- `--audio-only` gives an MP3 when ffmpeg is found
+- `--json` is valid JSON on every line, arrives while the work runs, and uses `null` for unknown values
+- Exit codes tell the truth: failed downloads in `scan --download`, bad batch lines and playlist entries without a link give 1, an option or value that cannot work gives 2, a page that cannot be read gives 4
+- `history --export` works and holds every record unless you pass `--last`
+- Output to a file or pipe works on Windows
+- A batch file may hold apostrophes and be saved as UTF-8 with BOM or UTF-16. `--organize` and `--quiet` work
+- `~` means your home folder in every option and setting. Older versions may have put files in a folder named `~` inside the folder you ran the command from. Move them with your file manager
+- `robots.txt` rules for other bots no longer stop the crawler, and `Allow`, `*`, `$` and `Crawl-delay` work
+- A page that cannot be read is an error and no longer an empty result
+
+Logins inside links are removed from the database, the log and error texts. Headers, proxies and logins are never saved, so after a restart you have to add such a link again.
+
+`--filename sub/x.zip` now gives `sub_x.zip`. Use `--output sub`.
+
 Unfinished files from 3.0.0 cannot be continued safely. They stay where they are, and the download starts over under a new name.
 
 ## 3.0.0 (2026-03-23)

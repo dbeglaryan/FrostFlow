@@ -45,18 +45,21 @@
 - **Swarm Engine** -- splits files into chunks downloaded across up to 32 parallel connections
 - **AIMD buffer sizing** -- adaptive buffer that ramps aggressively on fast links (up to 16 MB)
 - **Write-ahead buffer** -- 128 MB memory pool with 500 ms flush intervals for smooth disk I/O
-- **Pause, resume, and auto-retry** -- survives network interruptions with exponential backoff (up to 5 retries)
+- **Pause, resume, and auto-retry** -- survives network interruptions with exponential backoff (up to 5 retries). Unfinished downloads are listed again after a restart
 - **Honest files** -- an unfinished file ends in `.frostflow.part` and gets its real name only when every byte is on disk. An existing file is never replaced
-- **Bandwidth limiting** -- global rate limiter with per-schedule overrides
+- **Download queue** -- set how many downloads run at once. Waiting ones can be paused and cancelled
+- **Bandwidth limiting** -- global rate limiter
 - **Connection scaling** -- automatically adjusts active connections based on server behavior
 - **SHA-256 hash verification** -- verify file integrity against expected checksums
-- **Proxy support** -- HTTP and SOCKS5 proxies
-- **Custom headers and cookies** -- per-request headers, Netscape cookie files, or auto-extracted browser cookies
+- **Proxy support** -- HTTP proxies. SOCKS5 works for video sites only
+- **Custom headers and cookies** -- headers for one download, Netscape cookie files, or the logins of your browser if you turn that on
 - **SSL certificate control** -- toggle verification for self-signed certificates
 
 Pause keeps the `.frostflow.part` file and Cancel deletes it. Resume continues only when the server proves that the file is still the same one, with an ETag or a Last-Modified date. Otherwise the download starts over. If a site sends a web page in place of a file, for example a sign-in page, the download stops with a message. Use "Save anyway" in the window or `--allow-web-page` on the command line to keep the page.
 
-Video and audio downloads cannot be paused, only cancelled. Until they are finished they stay in a `.frostflow-tmp` folder inside the download folder. A `cookies.txt` file chosen in Settings is used before browser cookies, and yt-dlp may write updated cookies back to it.
+Headers, proxies and logins that you enter for a download stay with its site. They are never sent to another site after a redirect, and never saved to disk, so after a restart FrostFlow asks for them again.
+
+Video and audio downloads cannot be paused, only cancelled. Until they are finished they stay in a `.frostflow-tmp` folder inside the download folder. FrostFlow does not read the cookies of your browsers unless you turn on "Use my browser's logins" in Settings. A `cookies.txt` file chosen there is used first, and yt-dlp may write updated cookies back to it.
 
 ### Video and Media
 
@@ -73,14 +76,14 @@ Video and audio downloads cannot be paused, only cancelled. Until they are finis
 ### Website Intelligence
 
 - **Page scanner** -- extracts every downloadable resource from a webpage (images, videos, audio, documents, archives, fonts, streams)
-- **Site crawler** -- follows links across an entire site up to configurable depth
+- **Site crawler** -- follows links across an entire site up to configurable depth, and obeys the `robots.txt` rules for all robots or for `frostflow`
 - **HTML analyzer** -- paste raw HTML source to extract resources and detect anti-download safeguards (DRM, CAPTCHA, obfuscation, iframe embeds)
 - **Resource categorization** -- automatic detection and grouping by file type
 - **Thumbnail previews** -- visual resource selection with size and type metadata
 
 ### Developer Tools
 
-- **REST API** -- JSON-based HTTP API with endpoints for download, batch, scan, crawl, status, and cancellation
+- **REST API** -- JSON-based HTTP API with endpoints for download, batch, scan, crawl, status, pause, resume, and cancel. Private to your computer and protected by a token
 - **Professional CLI** -- rich progress bars, colored output, JSON mode (`--json`), quiet mode (`--quiet`)
 - **cURL import** -- paste a cURL command and Frostflow parses headers, method, and URL automatically
 - **Request inspector** -- probe any URL to see headers, size, range support, content type, and redirect chain
@@ -113,9 +116,8 @@ Video and audio downloads cannot be paused, only cancelled. Until they are finis
 
 ### Scheduling
 
-- **Time-based downloads** -- schedule one-time or recurring downloads at specific times
-- **Bandwidth scheduling** -- set full-speed hours (e.g., midnight to 6 AM) and throttle during peak times
-- **Persistent schedule storage** -- schedules survive application restarts
+- **Time-based downloads** -- start a download at a time you choose. FrostFlow must be open at that time
+- **Missed downloads** -- if FrostFlow was closed, the download is listed as missed and starts when you say so
 
 ---
 
@@ -164,7 +166,7 @@ Frostflow ships with a full-featured CLI powered by rich progress bars and struc
 frostflow download https://example.com/file.zip --connections 16
 
 # Download a video in 1080p
-frostflow download https://youtube.com/watch?v=... --format "bestvideo[height<=1080]+bestaudio"
+frostflow download https://youtube.com/watch?v=... --format 1080
 
 # Scan a webpage for all downloadable resources
 frostflow scan https://example.com --filter images
@@ -191,7 +193,7 @@ frostflow server --port 8420
 frostflow history --last 20
 
 # Export history to CSV
-frostflow history --export history.csv
+frostflow history --export csv --output history.csv
 
 # Manage configuration
 frostflow config get download_dir
@@ -207,12 +209,18 @@ frostflow version
 |---|---|
 | `-o`, `--output` | Output directory |
 | `-c`, `--connections` | Number of parallel connections |
-| `-f`, `--format` | yt-dlp format selector |
+| `--format` | Video sites only: `best` (default), `1080`, `720`, `480`, `audio`, or a yt-dlp format selector |
 | `-H`, `--header` | Custom HTTP header (`"Key: Value"`) |
-| `--filename` | Force output filename |
-| `--json` | Machine-readable JSON output |
+| `-f`, `--filename` | Force output filename. Not for video sites |
+| `--allow-web-page` | Save the reply even if the site sends a web page in place of the file |
+| `--json` | Machine-readable JSON output, one event per line. Unknown values are `null` |
 | `--quiet` | Suppress all non-error output |
-| `--no-color` | Disable colored output |
+
+**Exit codes:** `0` everything worked, `1` something failed, `2` an option or value cannot be used, `3` the batch file cannot be read, `4` the server refused the file, or a page could not be read.
+
+If you stop a file download with Ctrl+C, the same command continues it. Video sites accept only the headers `Cookie`, `User-Agent`, `Referer` and `Accept-Language`, because others would be sent to every server the video comes from.
+
+A batch file has one URL per line. Add `--filename NAME` after a URL to choose its name.
 
 ---
 
@@ -224,6 +232,12 @@ Start the API server:
 frostflow server --port 8420
 ```
 
+The server listens on `127.0.0.1`, so only this computer can reach it. Every request needs the token from `~/.frostflow/api_token`, which is created on the first start. Delete the file and restart to get a new token, or set `FROSTFLOW_API_TOKEN` to choose your own (20 characters or more).
+
+To let other devices in, pass an address, for example `--host 0.0.0.0`. The token is still required. Traffic is not encrypted, so do this only on a network you trust. In Docker you need `--host 0.0.0.0` and `-p 8420:8420`, and a container makes a new token each time unless you pass `-e FROSTFLOW_API_TOKEN=...`.
+
+`dest` and `subfolder` must stay inside your `download_dir`. Requests from web pages are refused, and bodies must be sent as `application/json`.
+
 ### Endpoints
 
 | Method | Endpoint | Description |
@@ -233,20 +247,26 @@ frostflow server --port 8420
 | `POST` | `/api/batch` | Batch download (`{"urls": [...]}`) |
 | `POST` | `/api/scan` | Scan a page for resources (`{"url": "..."}`) |
 | `POST` | `/api/crawl` | Crawl a website (`{"url": "...", "depth": 3}`) |
-| `GET` | `/api/status` | Status of all active downloads |
+| `GET` | `/api/status` | Status of all downloads, also unfinished ones from before |
 | `GET` | `/api/status/{id}` | Status of a specific download |
-| `DELETE` | `/api/download/{id}` | Cancel a download |
+| `POST` | `/api/download/{id}/pause` | Pause a file download |
+| `POST` | `/api/download/{id}/resume` | Continue or retry a download |
+| `DELETE` | `/api/download/{id}` | Cancel a download and delete its partial file |
+
+Pause and cancel answer `200` when it is done, `202` when the download is still stopping, and `409` when it is not possible, for example because the download has ended.
 
 ### Example
 
 ```bash
 # Start a download via the API
+TOKEN=$(cat ~/.frostflow/api_token)
 curl -X POST http://localhost:8420/api/download \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"url": "https://example.com/file.zip", "connections": 16}'
 
 # Check status
-curl http://localhost:8420/api/status
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8420/api/status
 ```
 
 ---
@@ -284,10 +304,9 @@ Configuration is stored at `~/.frostflow/config.json`. Download history and stat
 | `compress_format` | `webp` | Image compression format |
 | `clipboard_monitor` | `false` | Watch clipboard for URLs |
 | `read_browser_cookies` | `false` | Let the window use the logins of an installed browser for video sites. The command line and the REST server never do |
-| `proxy` | `null` | HTTP or SOCKS5 proxy URL |
+| `proxy` | `null` | HTTP proxy URL. SOCKS5 works for video sites only |
 | `post_download_hooks` | `[]` | Shell commands to run on completion |
 | `webhook_url` | `""` | POST notifications on completion |
-| `scheduler_enabled` | `false` | Enable download scheduler |
 | `sound_on_complete` | `true` | Play chime on completion |
 
 Edit via CLI:

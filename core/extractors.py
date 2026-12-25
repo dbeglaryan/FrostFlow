@@ -1,12 +1,10 @@
 import asyncio
-import json
 import logging
-import os
 import re
-import uuid
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
+
+from .media import base_opts, format_opts
 
 log = logging.getLogger("frostflow.extractors")
 
@@ -70,80 +68,46 @@ def is_direct_download(url):
     return ext in DIRECT_DOWNLOAD_EXTENSIONS
 
 
-def _extract_info_sync(url, format_selector="best"):
-    """Synchronous yt-dlp info extraction (runs in thread pool)."""
+def extract_entries(url, quality="best"):
+    """The videos behind a link: every one of a playlist, else the one. Blocking.
+
+    Raises RuntimeError with yt-dlp's own reason. Nothing is downloaded.
+    """
+    if not _check_ytdlp():
+        raise RuntimeError("yt-dlp is not installed. Install it with: pip install yt-dlp")
     import yt_dlp
 
     is_playlist = "playlist" in url.lower() or "list=" in url.lower()
-    ydl_opts = {
-        "format": format_selector,
-        "quiet": True,
-        "no_warnings": True,
-        "extract_flat": "in_playlist" if is_playlist else False,
-        "noplaylist": not is_playlist,
-    }
-
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=False)
-        return info
-
-
-async def extract_with_ytdlp(url, format_selector="best"):
-    """Use yt-dlp to extract download info from video sites.
-    Returns list of download entries with url, filename, format info."""
-    if not _check_ytdlp():
-        return None
-
+    opts = {**base_opts(), **format_opts(quality), "extract_flat": "in_playlist" if is_playlist else False,
+            "noplaylist": not is_playlist}
     try:
-        loop = asyncio.get_event_loop()
-        info = await loop.run_in_executor(
-            _executor, _extract_info_sync, url, format_selector
-        )
-
-        if not info:
-            return None
-
-        # Handle playlists
-        entries_data = info.get("entries", [info])
-        entries = []
-        for item in entries_data:
-            if item is None:
-                continue
-            entry = {
-                "url": item.get("url") or item.get("webpage_url"),
-                "title": item.get("title", "Unknown"),
-                "filename": _build_ytdlp_filename(item),
-                "filesize": item.get("filesize") or item.get("filesize_approx") or 0,
-                "format": item.get("format", ""),
-                "format_id": item.get("format_id", ""),
-                "ext": item.get("ext", "mp4"),
-                "resolution": item.get("resolution", ""),
-                "fps": item.get("fps"),
-                "vcodec": item.get("vcodec", ""),
-                "acodec": item.get("acodec", ""),
-                "thumbnail": item.get("thumbnail"),
-                "duration": item.get("duration"),
-                "is_extractable": True,
-            }
-            entries.append(entry)
-
-        return entries if entries else None
-
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            found = list(info["entries"]) if info and info.get("entries") is not None else [info]
     except Exception as e:
-        log.error(f"yt-dlp extraction error: {e}")
-        return None
+        raise RuntimeError(str(e)) from e
+
+    entries = []
+    for item in found:
+        if not item:
+            continue
+        # A flat entry's url is its page. A full entry's url is one raw stream.
+        flat = item.get("_type") in ("url", "url_transparent")
+        entries.append({
+            "url": item.get("url") if flat else item.get("webpage_url") or item.get("url"),
+            "title": item.get("title") or "Unknown",
+            "duration": item.get("duration"),
+            "thumbnail": item.get("thumbnail"),
+            "resolution": item.get("resolution") or "",
+        })
+    return entries
 
 
 def _get_formats_sync(url):
     """Synchronous format listing (runs in thread pool)."""
     import yt_dlp
 
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-    }
-
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+    with yt_dlp.YoutubeDL(base_opts()) as ydl:
         info = ydl.extract_info(url, download=False)
         return info
 
@@ -182,118 +146,6 @@ async def get_available_formats(url):
     except Exception as e:
         log.error(f"Format listing error: {e}")
         return None
-
-
-def _download_sync(url, dest_folder, format_selector="best", progress_hook=None):
-    """Synchronous yt-dlp download (runs in thread pool)."""
-    import yt_dlp
-
-    from .media_files import MediaWorkdir
-
-    def _progress_hook(d):
-        if d["status"] == "downloading":
-            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-            downloaded = d.get("downloaded_bytes", 0)
-            speed = d.get("speed") or 0
-            eta = d.get("eta") or 0
-            percent = (downloaded / total * 100) if total > 0 else 0
-
-            if progress_hook:
-                progress_hook({
-                    "percent": round(percent, 1),
-                    "speed": speed,
-                    "speed_formatted": _format_speed(speed),
-                    "eta_formatted": _format_eta(eta),
-                    "status": "downloading",
-                    "downloaded": downloaded,
-                    "file_size": total,
-                })
-
-        elif d["status"] == "finished":
-            if progress_hook:
-                progress_hook({
-                    "percent": 100,
-                    "status": "processing",
-                    "speed_formatted": "Merging...",
-                    "eta_formatted": "",
-                })
-
-    work = MediaWorkdir(dest_folder, uuid.uuid4().hex[:16])
-    saved = []
-    ydl_opts = {
-        "format": format_selector,
-        "quiet": True,
-        "no_warnings": True,
-        "progress_hooks": [_progress_hook],
-        "noplaylist": "playlist" not in url.lower(),
-        **work.ydl_opts(),
-        # A playlist URL can yield hundreds of files, so move each one as it finishes.
-        "post_hooks": [lambda path: saved.append(work.publish_one(path, categorize=False))],
-    }
-
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([url])
-    finally:
-        work.close()
-
-    if not saved:
-        raise RuntimeError("The download finished but no file was saved")
-    return saved[-1]
-
-
-async def download_with_ytdlp(url, dest_folder, format_selector="best",
-                               progress_callback=None):
-    """Download using yt-dlp Python API (for complex streams that need muxing)."""
-    if not _check_ytdlp():
-        return {"success": False, "error": "yt-dlp not installed"}
-
-    try:
-        loop = asyncio.get_event_loop()
-
-        # Bridge: yt-dlp progress hook -> async callback
-        def on_progress(data):
-            if progress_callback:
-                progress_callback(data)
-
-        filename = await loop.run_in_executor(
-            _executor, _download_sync, url, dest_folder, format_selector, on_progress
-        )
-
-        return {"success": True, "filename": filename}
-
-    except Exception as e:
-        log.error(f"yt-dlp download error: {e}")
-        return {"success": False, "error": str(e)}
-
-
-def _build_ytdlp_filename(info):
-    title = info.get("title", "video")
-    title = re.sub(r'[<>:"/\\|?*]', "_", title)
-    ext = info.get("ext", "mp4")
-    return f"{title}.{ext}"
-
-
-def _format_speed(bps):
-    if not bps or bps <= 0:
-        return "0 B/s"
-    for unit in ("B/s", "KB/s", "MB/s", "GB/s"):
-        if bps < 1024:
-            return f"{bps:.1f} {unit}"
-        bps /= 1024
-    return f"{bps:.1f} TB/s"
-
-
-def _format_eta(seconds):
-    if not seconds or seconds <= 0:
-        return "--:--"
-    if seconds < 60:
-        return f"{int(seconds)}s"
-    m, s = divmod(int(seconds), 60)
-    if m < 60:
-        return f"{m}m {s}s"
-    h, m = divmod(m, 60)
-    return f"{h}h {m}m"
 
 
 async def analyze_url(url):

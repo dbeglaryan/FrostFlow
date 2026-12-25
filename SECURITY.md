@@ -68,4 +68,6 @@ Regular bugs should be reported through the standard [issue tracker](https://git
 - Keep Frostflow updated to the latest version.
 - Review post-download hook commands before adding them to your configuration.
 - Use proxy settings and cookie files carefully -- avoid storing credentials in plain text where possible.
-- When using the REST API server, bind it to `localhost` only in untrusted network environments.
+- The REST API server listens on `127.0.0.1` and needs a token on every request. If you pass `--host` to let other devices in, use it only on a network you trust: the traffic is not encrypted.
+- Anyone who can read `~/.frostflow/api_token` can use the server. Delete the file and restart to get a new token.
+- A link that you schedule is saved in `~/.frostflow/schedule.json` as you typed it. Do not schedule links that hold a login.
