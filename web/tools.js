@@ -347,9 +347,10 @@ function load_history(entries) {
     $("historyEmpty").hidden = entries.length > 0;
     $("historyBox").hidden = $("historyFoot").hidden = entries.length === 0;
     $("historyRows").replaceChildren(...entries.map((entry) => h("tr", {},
-        h("td", { class: "fr-medium" }, entry.filename, h("span", { class: "fr-hint" }, siteOf(entry.url))),
-        h("td", { class: "fr-num" }, entry.file_size > 0 ? sizeText(entry.file_size) : ""),
-        h("td", { class: "fr-num" }, entry.avg_speed > 0 ? `${sizeText(entry.avg_speed)}/s` : ""),
+        h("td", { class: "fr-medium flow-notes" }, entry.filename, h("span", { class: "fr-hint" }, siteOf(entry.url)),
+            h("span", { class: "fr-hint flow-only-narrow" }, [entry.file_size > 0 && sizeText(entry.file_size), entry.avg_speed > 0 && `${sizeText(entry.avg_speed)}/s`].filter(Boolean).join(", "))),
+        h("td", { class: "fr-num fr-hide-narrow" }, entry.file_size > 0 ? sizeText(entry.file_size) : ""),
+        h("td", { class: "fr-num fr-hide-narrow" }, entry.avg_speed > 0 ? `${sizeText(entry.avg_speed)}/s` : ""),
         h("td", { class: "fr-num", title: fullDate(entry.completed_at * 1000) }, shortDate(entry.completed_at * 1000)),
         h("td", { class: "fr-num" }, iconButton("download", `Download ${entry.filename} again`, () => startDownload(entry.url))))));
 }

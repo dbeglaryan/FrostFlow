@@ -157,7 +157,7 @@
         <div class="fr-head"><div><h1 tabindex="-1">History</h1><p id="historyFacts"></p></div></div>
         <section class="fr-panel" aria-label="Finished downloads">
           <div class="fr-table-wrap" id="historyBox"><table class="fr-table">
-            <thead><tr><th>File</th><th class="fr-num">Size</th><th class="fr-num">Average speed</th><th class="fr-num">Finished</th><th><span class="fr-hidden-text">Download again</span></th></tr></thead>
+            <thead><tr><th>File</th><th class="fr-num fr-hide-narrow">Size</th><th class="fr-num fr-hide-narrow">Average speed</th><th class="fr-num">Finished</th><th><span class="fr-hidden-text">Download again</span></th></tr></thead>
             <tbody id="historyRows"></tbody>
           </table></div>
           <p class="fr-panel-foot fr-note fr-quiet" id="historyFoot">The last 50 downloads. <span>The command <code class="fr-code">frostflow history --export csv</code> saves all of them.</span></p>
@@ -273,7 +273,7 @@
               <input type="number" min="1" max="20" class="fr-field" id="set-max_concurrent_downloads" data-setting="max_concurrent_downloads" aria-describedby="help-max_concurrent_downloads"></li>
             <li class="fr-setting"><div><label for="set-max_connections_per_download">Connections for each file</label><p class="fr-hint" id="help-max_connections_per_download">1 to 64. More can be faster, but some sites refuse it.</p></div>
               <input type="number" min="1" max="64" class="fr-field" id="set-max_connections_per_download" data-setting="max_connections_per_download" aria-describedby="help-max_connections_per_download"></li>
-            <li class="fr-setting"><div><label for="set-bandwidth_limit">Speed limit in KB/s</label><p class="fr-hint" id="help-bandwidth_limit">For each file. 0 means no limit. Video sites do not follow it.</p></div>
+            <li class="fr-setting"><div><label for="set-bandwidth_limit">Speed limit in KB/s</label><p class="fr-hint" id="help-bandwidth_limit">For each file. 0 means no limit. A video can go over it.</p></div>
               <input type="number" min="0" class="fr-field" id="set-bandwidth_limit" data-setting="bandwidth_limit" data-times="1024" aria-describedby="help-bandwidth_limit"></li>
             <li class="fr-setting"><div><label for="set-auto_retry">Try again by itself</label><p class="fr-hint" id="help-auto_retry">A download that fails is started again a few times.</p></div>
               <input type="checkbox" role="switch" class="fr-switch" id="set-auto_retry" data-setting="auto_retry" aria-describedby="help-auto_retry"></li>

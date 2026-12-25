@@ -237,6 +237,18 @@ def test_every_control_has_a_name(page):
         until(page, "!document.querySelector('dialog[open]')")
 
 
+@pytest.mark.parametrize("width", [320, 400, 760])
+def test_the_history_fits_a_narrow_window(opened, width):
+    page = opened(width, 800)
+    show(page, "history")
+    page.evaluate("""([name, now]) => load_history([{ url: "https://example.com/a", filename: name, file_size: 5e7, avg_speed: 3e6,
+        completed_at: now - 9e5 }])""", [LONG, time.time()])
+    box = page.evaluate("(() => { const b = document.getElementById('historyBox'); return [b.scrollWidth, b.clientWidth]; })()")
+    assert box[0] <= box[1]
+    text = page.inner_text("#historyRows")
+    assert "47.7 MB" in text and "2.9 MB/s" in text
+
+
 # ── Keyboard and dialogs ──
 
 @pytest.mark.parametrize("name", DIALOGS)
