@@ -347,14 +347,7 @@ function download_completed(downloadId, filename, hash) {
         }
     }
 
-    // Show compress button
-    const actionsEl = document.getElementById(`actions-${downloadId}`);
-    if (actionsEl) {
-        actionsEl.innerHTML = `<button onclick="event.stopPropagation();compressFile('${downloadId}')" class="compress-btn" title="Compress this file">
-            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
-            Compress
-        </button>`;
-    }
+    showCompressButton(downloadId);
 
     const dl = downloads.get(downloadId);
     if (dl) dl.status = "completed";
@@ -718,7 +711,7 @@ function load_settings(settings) {
     const webhookEl = document.getElementById("settWebhookUrl");
     if (webhookEl) webhookEl.value = settings.webhook_url || "";
     const compressEl = document.getElementById("settCompressQuality");
-    if (compressEl) compressEl.value = settings.compress_quality || "balanced";
+    if (compressEl) compressEl.value = settings.compress_quality || "medium";
     const subtitleEl = document.getElementById("settSubtitleLang");
     if (subtitleEl) subtitleEl.value = settings.subtitle_lang || "none";
     const ffmpegEl = document.getElementById("settFfmpegPath");
@@ -920,7 +913,7 @@ function saveSettings() {
         checksum_verify: document.getElementById("settChecksum").checked,
         auto_retry: document.getElementById("settAutoRetry").checked,
         auto_compress: document.getElementById("settAutoCompress").checked,
-        compress_quality: (document.getElementById("settCompressQuality") || {}).value || "balanced",
+        compress_quality: (document.getElementById("settCompressQuality") || {}).value || "medium",
         cookie_file: (document.getElementById("settCookieFile") || {}).value || "",
         webhook_url: (document.getElementById("settWebhookUrl") || {}).value || "",
         subtitle_lang: (document.getElementById("settSubtitleLang") || {}).value || "none",
@@ -989,6 +982,16 @@ function cookies_extracted(success, message, cookiePath, cookieCount) {
 
 // ── Compression ──
 
+function showCompressButton(downloadId) {
+    const actionsEl = document.getElementById(`actions-${downloadId}`);
+    if (actionsEl) {
+        actionsEl.innerHTML = `<button onclick="event.stopPropagation();compressFile('${downloadId}')" class="compress-btn" title="Make a smaller copy. The original is kept.">
+            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
+            Compress
+        </button>`;
+    }
+}
+
 function compressFile(downloadId) {
     const dl = downloads.get(downloadId);
     if (!dl) return;
@@ -1002,7 +1005,7 @@ function compressFile(downloadId) {
     }
 
     try {
-        eel.compress_file(downloadId, dl.filename);
+        eel.compress_file(downloadId);
     } catch (e) {
         showToast("Compression not available", "warning");
         if (actionsEl) actionsEl.innerHTML = "";
@@ -1010,14 +1013,21 @@ function compressFile(downloadId) {
 }
 
 eel.expose(compression_complete);
-function compression_complete(downloadId, originalSize, compressedSize) {
+function compression_complete(downloadId, originalSize, compressedSize, newName) {
     const actionsEl = document.getElementById(`actions-${downloadId}`);
     const saved = originalSize - compressedSize;
     const pct = ((saved / originalSize) * 100).toFixed(1);
     if (actionsEl) {
-        actionsEl.innerHTML = `<span class="text-[10px] text-purple-400">Saved ${formatSize(saved)} (${pct}%)</span>`;
+        actionsEl.innerHTML = `<span class="text-[10px] text-purple-400">Copy is ${pct}% smaller</span>`;
+        actionsEl.firstChild.title = newName;
     }
-    showToast(`Compressed: saved ${formatSize(saved)}`, "success");
+    showToast(`Made ${newName} (${formatSize(compressedSize)} instead of ${formatSize(originalSize)}). The original was kept.`, "success");
+}
+
+eel.expose(compression_failed);
+function compression_failed(downloadId, message, skipped) {
+    showCompressButton(downloadId);
+    showToast(message, skipped ? "info" : "error");
 }
 
 // ── Copy to Clipboard ──
@@ -1477,6 +1487,9 @@ function ctxExtractAudio() {
 }
 function ctxShowConvertMenu() {
     document.getElementById("ctxConvertSubmenu").classList.toggle("hidden");
+    // The menu just grew. Move it up if the formats would be below the window.
+    const menu = document.getElementById("contextMenu");
+    menu.style.top = `${Math.max(0, Math.min(menu.offsetTop, window.innerHeight - menu.offsetHeight - 8))}px`;
 }
 function ctxConvert(targetFormat) {
     if (_ctxDownloadId) {

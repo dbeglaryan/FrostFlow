@@ -104,7 +104,7 @@ Pause keeps the `.frostflow.part` file and Cancel deletes it. Resume continues o
 
 - **Auto-categorize** -- sorts completed files into subfolders by type (video, audio, image, document, archive, software)
 - **Smart folder organization** -- configurable rules for subfolder routing
-- **Post-download compression** -- video compression via ffmpeg (H.265/H.264) and image compression via Pillow (WebP, JPEG)
+- **Post-download compression** -- video compression via ffmpeg (H.265/H.264) and image compression via Pillow (WebP, JPEG). Always makes a new file beside the original and never changes or overwrites a file
 - **Resolution capping** -- limit video output to 480p, 720p, 1080p, 1440p, or 4K
 - **Quality presets** -- low, medium, and high compression profiles
 

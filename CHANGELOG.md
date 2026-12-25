@@ -10,6 +10,12 @@
 - A sign-in or error page is no longer saved as the file. Use "Save anyway" or `--allow-web-page` to keep it
 - A link works again after its retries ran out
 - Large files on a slow disk no longer fill the memory
+- Compress makes a new `_compressed` file and never replaces the original
+- Compress leaves multi-page, animated and 16-bit images alone and says why
+- Compressed videos keep every audio and subtitle track. AVI, WMV, FLV and WebM become MKV
+- Compress no longer hangs, and the window stays usable while it runs
+- Convert never overwrites an existing file, and its menu opens
+- Compression quality set in Settings now works. Old values are carried over
 
 Unfinished files from 3.0.0 cannot be continued safely. They stay where they are, and the download starts over under a new name.
 

@@ -1,4 +1,6 @@
 import eel
+import gevent
+import gevent.threadpool
 import asyncio
 import hashlib
 import os
@@ -13,7 +15,8 @@ from core.engine import (SwarmEngine, DownloadError, PermanentDownloadError, Web
 from core.config import Config
 from core.state_manager import StateManager
 from core.extractors import is_video_site
-from core.utils import get_category_folder, format_size, auto_organize_path, build_subfolder_from_rule
+from core.utils import (get_category_folder, format_size, auto_organize_path, build_subfolder_from_rule,
+                        move_no_replace)
 
 # ── Logging ──
 logging.basicConfig(
@@ -30,6 +33,9 @@ cfg = Config().load()
 # Registry of active download engines for pause/resume/cancel
 _active_engines = {}  # download_id -> {"engine": SwarmEngine, "type": "swarm"|"ytdlp", ...}
 
+# Real threads for ffmpeg and Pillow, so the window stays usable. Two jobs at a time.
+_media_pool = gevent.threadpool.ThreadPool(2)
+
 
 # ── Helpers ──
 
@@ -39,6 +45,26 @@ _batch_semaphore = threading.Semaphore(5)
 
 def _make_dl_id(url):
     return hashlib.sha256(f"{url}:{time.time()}".encode()).hexdigest()[:16]
+
+
+def _run_state(call):
+    """Run one StateManager coroutine from a synchronous caller.
+
+    In a real thread: a click can arrive while a site scan runs its own loop on this one.
+    """
+    async def work():
+        state = StateManager()
+        await state.init_db()
+        return await call(state)
+    return gevent.get_hub().threadpool.apply(asyncio.run, (work(),))
+
+
+def _find_download(download_id):
+    """Path of a finished download, or None if the file is not there."""
+    row = _run_state(lambda s: s.get_download(download_id))
+    if row and row["status"] == "completed" and os.path.isfile(row["filepath"]):
+        return row["filepath"]
+    return None
 
 
 def _safe_filename(title, ext):
@@ -1485,6 +1511,9 @@ def get_settings():
         "auto_retry": cfg.get("auto_retry", False),
         "max_retries": cfg.get("max_retries", 5),
         "ffmpeg_path": cfg.get("ffmpeg_path", ""),
+        "auto_compress": cfg.get("auto_compress", False),
+        "compress_quality": cfg.get("compress_quality", "medium"),
+        "subtitle_lang": cfg.get("subtitle_lang", "none"),
     })()
 
 
@@ -1846,22 +1875,17 @@ async def _async_organized_engine(url, dl_id, forced_filename, dest_folder,
 # ── Compression ──
 
 @eel.expose
-def compress_file(download_id, filename):
-    """Compress a downloaded file (image or video). Called from JS with downloadId and filename."""
-    dest = cfg.get("download_dir")
-    filepath = os.path.join(dest, filename) if filename and not os.path.isabs(filename) else filename
-
-    # Search for the file in common locations
-    if not filepath or not os.path.exists(filepath):
-        # Try finding it in category subfolders
-        for cat in ["Videos", "Images", "Audio", "Documents", ""]:
-            candidate = os.path.join(dest, cat, filename) if cat else os.path.join(dest, filename)
-            if os.path.exists(candidate):
-                filepath = candidate
-                break
-
-    if not filepath or not os.path.exists(filepath):
-        log.warning(f"Compress: file not found — {filename}")
+def compress_file(download_id):
+    """Make a smaller copy of a finished download beside the original."""
+    try:
+        filepath = _find_download(download_id)
+    except Exception as e:
+        log.error(f"Compress: lookup failed for {download_id}: {e}")
+        eel.compression_failed(download_id, f"The file could not be looked up: {e}", False)()
+        return
+    if not filepath:
+        log.warning(f"Compress: file not found for {download_id}")
+        eel.compression_failed(download_id, "The downloaded file could not be found", False)()
         return
 
     quality = cfg.get("compress_quality", "medium")
@@ -1870,52 +1894,31 @@ def compress_file(download_id, filename):
 
 
 def _run_compress(download_id, filepath, quality):
-    """Run compression in background thread."""
+    """Compress in a real thread and report to the page. Never touches filepath."""
     from core.compressor import (
-        compress_video, compress_image, get_compression_stats,
-        is_ffmpeg_available, is_pillow_available,
+        compress_video, compress_image, CompressionSkipped,
         VIDEO_EXTENSIONS, IMAGE_EXTENSIONS,
     )
 
     try:
         ext = os.path.splitext(filepath)[1].lower()
-        original_size = os.path.getsize(filepath)
-
         if ext in VIDEO_EXTENSIONS:
-            if not is_ffmpeg_available():
-                eel.show_error("ffmpeg not installed — install from ffmpeg.org for video compression")()
-                return
-            result = compress_video(filepath, quality=quality)
-
+            result = _media_pool.apply(compress_video, (filepath,), {"quality": quality})
         elif ext in IMAGE_EXTENSIONS:
-            if not is_pillow_available():
-                eel.show_error("Pillow not installed — pip install Pillow for image compression")()
-                return
-            img_quality = {"low": 60, "medium": 80, "high": 92}.get(quality, 80)
-            result = compress_image(filepath, quality=img_quality)
+            img_quality = {"low": 60, "medium": 80, "high": 92}[quality]
+            result = _media_pool.apply(compress_image, (filepath,), {"quality": img_quality})
         else:
-            eel.show_error(f"Cannot compress: unsupported file type {ext}")()
-            return
+            raise CompressionSkipped(f"Only images and videos can be compressed, not {ext or 'this file'}")
 
-        if result and os.path.exists(result):
-            compressed_size = os.path.getsize(result)
-            # Replace original with compressed version
-            if compressed_size < original_size:
-                os.replace(result, filepath)
-                eel.compression_complete(download_id, original_size, compressed_size)()
-                savings = original_size - compressed_size
-                log.info(f"Compressed: {filepath} — saved {savings} bytes ({(savings/original_size)*100:.1f}%)")
-            else:
-                # Compressed is larger — remove it and keep original
-                os.remove(result)
-                eel.compression_complete(download_id, original_size, original_size)()
-                log.info(f"Compression skipped: {filepath} — compressed version was larger")
-        else:
-            eel.show_error("Compression failed")()
-
+        log.info(f"Compressed: {filepath} -> {result}")
+        eel.compression_complete(download_id, os.path.getsize(filepath),
+                                 os.path.getsize(result), os.path.basename(result))()
+    except CompressionSkipped as e:
+        log.info(f"Compression skipped: {filepath}: {e}")
+        eel.compression_failed(download_id, str(e), True)()
     except Exception as e:
         log.error(f"Compression error: {e}")
-        eel.show_error(f"Compression error: {e}")()
+        eel.compression_failed(download_id, f"Compression failed: {e}", False)()
 
 
 @eel.expose
@@ -2525,47 +2528,48 @@ def _run_transcript_download(url, dl_id, lang="en", output_format="srt"):
 
 # ── File Conversion ──
 
+# Target format -> ffmpeg arguments. Also the list of formats the page may ask for.
+_CONVERT_ARGS = {
+    "mp3": ["-vn", "-acodec", "libmp3lame", "-ab", "192k"],
+    "m4a": ["-vn", "-acodec", "aac", "-ab", "192k"],
+    "wav": ["-vn", "-acodec", "pcm_s16le"],
+    "mp4": ["-c:v", "copy", "-c:a", "aac"],
+    "mkv": ["-c:v", "copy", "-c:a", "copy"],
+    "webm": ["-c:v", "libvpx-vp9", "-c:a", "libopus", "-crf", "30", "-b:v", "0"],
+}
+
+
 @eel.expose
 def convert_file(download_id, target_format):
-    """Convert a completed download to a different format using ffmpeg."""
-    import subprocess as sp
-
+    """Convert a finished download to another format. The source is kept."""
+    if target_format not in _CONVERT_ARGS:
+        eel.show_error(f"Cannot convert to {target_format}")()
+        return
     try:
-        # Look up file path from state DB
-        loop = asyncio.new_event_loop()
-        try:
-            state = StateManager()
-            loop.run_until_complete(state.init_db())
-            dl = loop.run_until_complete(state.get_download(download_id))
-        finally:
-            loop.close()
-
-        if not dl or not dl.get("filepath"):
-            eel.show_error("File not found in download history")()
-            return
-
-        src_path = dl["filepath"]
-        if not os.path.exists(src_path):
-            eel.show_error(f"File not found: {os.path.basename(src_path)}")()
-            return
-
-        dest_path = os.path.splitext(src_path)[0] + f".{target_format}"
-        conv_dl_id = _make_dl_id(src_path + target_format)
-        display_name = os.path.basename(dest_path)
-
-        log.info(f"Converting {os.path.basename(src_path)} -> {target_format}")
-        eel.add_download_card(conv_dl_id, f"Converting to {target_format.upper()}...", src_path, 0)()
-
-        eel.spawn(_run_file_conversion, src_path, dest_path, conv_dl_id, display_name)
-
+        src_path = _find_download(download_id)
     except Exception as e:
-        log.error(f"Convert file error: {e}")
+        log.error(f"Convert: lookup failed for {download_id}: {e}")
+        eel.show_error(f"The file could not be looked up: {e}")()
+        return
+    if not src_path:
+        eel.show_error("The downloaded file could not be found")()
+        return
+    if src_path.lower().endswith(f".{target_format}"):
+        eel.show_error(f"This file is already {target_format.upper()}")()
+        return
+
+    conv_dl_id = _make_dl_id(src_path + target_format)
+    log.info(f"Converting {os.path.basename(src_path)} -> {target_format}")
+    eel.add_download_card(conv_dl_id, f"Converting to {target_format.upper()}...", src_path, 0)()
+    eel.spawn(_run_file_conversion, src_path, target_format, conv_dl_id)
 
 
-def _run_file_conversion(src_path, dest_path, dl_id, display_name):
-    """Run ffmpeg conversion in a background thread."""
-    import subprocess as sp
+def _run_file_conversion(src_path, target_format, dl_id):
+    """Convert in a real thread, then publish the result under a free name."""
+    from core.compressor import run_ffmpeg, temp_beside, discard
 
+    wanted = f"{os.path.splitext(src_path)[0]}.{target_format}"
+    tmp_path = temp_beside(wanted)
     try:
         eel.update_progress({
             "download_id": dl_id, "percent": 50,
@@ -2573,44 +2577,22 @@ def _run_file_conversion(src_path, dest_path, dl_id, display_name):
             "eta_formatted": "", "status": "downloading", "connections": 0,
         })()
 
-        # Build ffmpeg command
-        from core.compressor import _get_ffmpeg_exe
-        cmd = [_get_ffmpeg_exe("ffmpeg"), "-i", src_path, "-y"]
-
-        ext = os.path.splitext(dest_path)[1].lower()
-        if ext in (".mp3", ".m4a", ".wav", ".aac", ".ogg", ".opus"):
-            # Audio conversion
-            if ext == ".mp3":
-                cmd += ["-vn", "-acodec", "libmp3lame", "-ab", "192k"]
-            elif ext == ".m4a":
-                cmd += ["-vn", "-acodec", "aac", "-ab", "192k"]
-            elif ext == ".wav":
-                cmd += ["-vn", "-acodec", "pcm_s16le"]
-            else:
-                cmd += ["-vn"]
-        else:
-            # Video conversion — copy streams where possible
-            if ext == ".mp4":
-                cmd += ["-c:v", "copy", "-c:a", "aac"]
-            elif ext == ".mkv":
-                cmd += ["-c:v", "copy", "-c:a", "copy"]
-            elif ext == ".webm":
-                cmd += ["-c:v", "libvpx-vp9", "-c:a", "libopus", "-crf", "30", "-b:v", "0"]
-
-        cmd.append(dest_path)
-
-        result = sp.run(cmd, capture_output=True, timeout=600)
-
-        if result.returncode != 0:
-            error_msg = result.stderr.decode("utf-8", errors="replace")[-200:]
-            raise RuntimeError(f"ffmpeg failed: {error_msg}")
-
+        _media_pool.apply(run_ffmpeg, (["-i", src_path, *_CONVERT_ARGS[target_format], tmp_path],))
+        final = move_no_replace(tmp_path, os.path.dirname(wanted), os.path.basename(wanted))
+        display_name = os.path.basename(final)
+        try:
+            _run_state(lambda s: s.record_completed(
+                dl_id, src_path, final, os.path.getsize(final), history=False))
+        except Exception as e:  # the file is saved; do not call it a failure
+            log.error(f"Saved {final} but could not record it: {e}")
         eel.download_completed(dl_id, display_name)()
         log.info(f"Conversion complete: {display_name}")
 
     except Exception as e:
         log.error(f"File conversion failed: {e}")
         eel.download_error(dl_id, str(e))()
+    finally:
+        discard(tmp_path)
 
 
 # ── About Dialog ──

@@ -167,6 +167,25 @@ class StateManager:
             await db.commit()
             return True
 
+    async def record_completed(self, download_id, url, filepath, file_size, duration=0, avg_speed=0,
+                               history=True):
+        """Record a finished file that did not go through the download engine."""
+        now = time.time()
+        name = os.path.basename(filepath)
+        async with _open_db() as db:
+            await db.execute("""
+                INSERT OR REPLACE INTO downloads
+                (id, url, filename, filepath, file_size, downloaded_bytes, status, supports_range,
+                 created_at, updated_at, completed_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'completed', 0, ?, ?, ?)
+            """, (download_id, url, name, filepath, file_size, file_size, now - duration, now, now))
+            if history:
+                await db.execute("""
+                    INSERT INTO history (url, filename, file_size, duration, avg_speed, completed_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (url, name, file_size, duration, avg_speed, now))
+            await db.commit()
+
     async def get_download(self, download_id):
         async with _open_db() as db:
             db.row_factory = aiosqlite.Row

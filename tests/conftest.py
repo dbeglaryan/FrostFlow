@@ -73,11 +73,10 @@ def import_main():
 
 
 @pytest.fixture(autouse=True)
-def isolated_state(tmp_path, monkeypatch):
+def isolated_state(tmp_path_factory, monkeypatch):
     """A fresh config file, database, schedule file and singletons for every test."""
     from core import config, scheduler, state_manager
-    home = tmp_path / "state"
-    home.mkdir()
+    home = tmp_path_factory.mktemp("state")
     monkeypatch.setattr(config, "CONFIG_PATH", str(home / "config.json"))
     monkeypatch.setattr(state_manager, "DB_PATH", str(home / "state.db"))
     monkeypatch.setattr(scheduler, "SCHEDULE_DIR", str(home))

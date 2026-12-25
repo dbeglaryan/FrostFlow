@@ -80,6 +80,16 @@ DEFAULT_CONFIG = {
     "webhook_url": "",  # POST JSON on download complete
 }
 
+# Names saved by the 3.0.0 settings page, mapped to what their labels promised
+_OLD_QUALITY = {"fast": "high", "balanced": "medium", "max": "low"}
+
+
+def clean_quality(value):
+    """Return "low", "medium" or "high" for any stored compress_quality."""
+    value = _OLD_QUALITY.get(str(value), value)
+    return value if value in ("low", "medium", "high") else "medium"
+
+
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".frostflow", "config.json")
 
 
@@ -102,6 +112,7 @@ class Config:
                 self._data.update(user_cfg)
             except (json.JSONDecodeError, OSError):
                 pass
+        self._data["compress_quality"] = clean_quality(self._data["compress_quality"])
         self._loaded = True
         return self
 
@@ -118,6 +129,8 @@ class Config:
     def set(self, key, value):
         if not self._loaded:
             self.load()
+        if key == "compress_quality":
+            value = clean_quality(value)
         self._data[key] = value
 
     def __getitem__(self, key):
