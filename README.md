@@ -56,9 +56,12 @@
 
 Pause keeps the `.frostflow.part` file and Cancel deletes it. Resume continues only when the server proves that the file is still the same one, with an ETag or a Last-Modified date. Otherwise the download starts over. If a site sends a web page in place of a file, for example a sign-in page, the download stops with a message. Use "Save anyway" in the window or `--allow-web-page` on the command line to keep the page.
 
+Video and audio downloads cannot be paused, only cancelled. Until they are finished they stay in a `.frostflow-tmp` folder inside the download folder. A `cookies.txt` file chosen in Settings is used before browser cookies, and yt-dlp may write updated cookies back to it.
+
 ### Video and Media
 
 - **1000+ supported sites** via yt-dlp -- YouTube, Instagram, TikTok, Twitter/X, Reddit, Vimeo, Twitch, SoundCloud, Bandcamp, Bilibili, and more
+- **Safe names** -- videos are saved as `Title [id].ext`, so two videos with one title never overwrite each other
 - **Playlist downloads** -- fetch entire YouTube playlists with format and quality selection
 - **Format picker** -- choose video quality, resolution, and codec before downloading
 - **Subtitle downloads** -- embedded or external subtitles with language and auto-generated options
@@ -93,7 +96,7 @@ Pause keeps the `.frostflow.part` file and Cancel deletes it. Resume continues o
 - **Light and dark mode** -- full theme toggle with persistent preference
 - **Ludicrous Mode** -- animated neon effects for the speed display
 - **Drag-and-drop** -- drop URLs or files directly into the window
-- **Right-click context menu** -- pause, resume, cancel, copy URL, open file, open folder, remove
+- **Right-click context menu** -- pause and resume (direct downloads only), cancel, copy URL, open file, open folder, remove
 - **Keyboard shortcuts** -- full keyboard navigation (see table below)
 - **Clipboard monitor** -- automatically detects copied URLs and prompts to download
 - **Download queue panel** -- collapsible sidebar showing queued, active, and completed downloads

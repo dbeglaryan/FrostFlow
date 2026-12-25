@@ -71,6 +71,7 @@ class Resource:
     headers: dict = field(default_factory=dict)  # extra headers on every good reply
     ranges: bool = True             # False: no Accept-Ranges, always the whole file
     head_status: int = 200
+    cookie: Optional[str] = None    # 403 unless the Cookie header holds this
     gzip_when_accepted: bool = False
     chunked: bool = False           # a 200 has no Content-Length
     unknown_total: bool = False     # Content-Range: bytes a-b/*
@@ -146,12 +147,15 @@ class _Handler(BaseHTTPRequestHandler):
             headers["Content-Encoding"] = "gzip"
         return body, headers
 
+    def _no_cookie(self, res):
+        return res.cookie and res.cookie not in self.headers.get("Cookie", "")
+
     def do_HEAD(self):
         _, res, rec = self._begin()
         if res is None:
             return self._reply(rec, 404, {"Content-Length": 0})
-        if res.head_status != 200:
-            return self._reply(rec, res.head_status, {"Content-Length": 0})
+        if res.head_status != 200 or self._no_cookie(res):
+            return self._reply(rec, 403 if res.head_status == 200 else res.head_status, {"Content-Length": 0})
         body, headers = self._body_and_headers(res)
         if not res.chunked and not res.unknown_total:
             headers["Content-Length"] = len(body)
@@ -165,6 +169,8 @@ class _Handler(BaseHTTPRequestHandler):
         srv, res, rec = self._begin()
         if res is None:
             return self._reply(rec, 404, {"Content-Length": 0})
+        if self._no_cookie(res):
+            return self._reply(rec, 403, {"Content-Length": 0})
         first, last = 0, None
         if rec.range:
             first, _, last = rec.range.removeprefix("bytes=").partition("-")

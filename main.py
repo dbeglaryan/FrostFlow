@@ -15,6 +15,7 @@ from core.engine import (SwarmEngine, DownloadError, PermanentDownloadError, Web
 from core.config import Config
 from core.state_manager import StateManager
 from core.extractors import is_video_site
+from core.media_files import MediaWorkdir, clean_stale_workdirs
 from core.utils import (get_category_folder, format_size, auto_organize_path, build_subfolder_from_rule,
                         move_no_replace)
 
@@ -228,13 +229,17 @@ def _get_auth_site_name(url):
 def _get_ydl_cookie_opts():
     """Build yt-dlp cookie/ffmpeg options (shared across all extraction functions)."""
     opts = {}
-    if cfg.get("use_browser_cookies", True):
-        browser = _detect_browser_for_cookies()
-        if browser:
-            opts["cookiesfrombrowser"] = (browser,)
+    # A cookies.txt the user picked always wins over a browser store we guessed.
     cookie_file = cfg.get("cookie_file")
-    if cookie_file and os.path.exists(cookie_file) and "cookiesfrombrowser" not in opts:
+    if cookie_file and os.path.exists(cookie_file):
         opts["cookiefile"] = cookie_file
+    else:
+        if cookie_file:
+            log.warning(f"Cookie file not found: {cookie_file}")
+        if cfg.get("use_browser_cookies", True):
+            browser = _detect_browser_for_cookies()
+            if browser:
+                opts["cookiesfrombrowser"] = (browser,)
     # Tell yt-dlp where to find ffmpeg (respects user-configured path)
     from core.compressor import _get_ffmpeg_exe
     ffmpeg_exe = _get_ffmpeg_exe("ffmpeg")
@@ -317,7 +322,7 @@ def social_download_video(url):
     if not url:
         return
     dl_id = _make_dl_id(url)
-    eel.add_download_card(dl_id, "Downloading...", url, 0)()
+    eel.add_download_card(dl_id, "Downloading...", url, 0, False)()
     eel.spawn(_run_video_download, url, dl_id, "best")
 
 
@@ -327,9 +332,91 @@ def social_extract_audio(url, format_type="mp3"):
     extract_audio(url, format_type)
 
 
+# ── yt-dlp job helpers ──
+
+def _start_media_job(dl_id):
+    """Register a yt-dlp job so Cancel can reach it."""
+    cancel_event = threading.Event()
+    _active_engines[dl_id] = {"cancel_event": cancel_event, "type": "ytdlp"}
+    return cancel_event, MediaWorkdir(cfg.get("download_dir"), dl_id)
+
+
+def _stop_if_cancelled(cancel_event):
+    if cancel_event.is_set():
+        from yt_dlp.utils import DownloadCancelled
+        raise DownloadCancelled("Cancelled")
+
+
+def _with_auto_retry(dl_id, cancel_event, attempt_fn):
+    """Run attempt_fn, retrying failures when auto_retry is on. Never retries a cancel."""
+    retries = cfg.get("max_retries", 3) if cfg.get("auto_retry") else 0
+    for attempt in range(1, retries + 2):
+        try:
+            return attempt_fn()
+        except Exception as e:
+            if cancel_event.is_set() or attempt > retries:
+                raise
+            log.warning(f"Video download failed, retry {attempt}/{retries}: {e}")
+        eel.update_progress({
+            "download_id": dl_id, "percent": 0,
+            "speed_formatted": f"Retrying ({attempt}/{retries})...",
+            "eta_formatted": "", "status": "downloading", "connections": 0,
+        })()
+        for _ in range(50):  # 5 s, but a cancel ends it at once
+            _stop_if_cancelled(cancel_event)
+            eel.sleep(0.1)
+
+
+def _record_media_files(dl_id, url, paths, elapsed):
+    """Write rows and history for saved files. Returns [(path, size, speed)]."""
+    saved = []
+    for i, path in enumerate(paths):
+        size = os.path.getsize(path)
+        speed = size / elapsed if elapsed else 0
+        row_id = dl_id if i == 0 else f"{dl_id}-{i + 1}"
+        saved.append((path, size, speed))
+        try:
+            _run_state(lambda s: s.record_completed(row_id, url, path, size, elapsed, speed))
+        except Exception as e:
+            log.error(f"Saved {path} but could not record it: {e}")
+    return saved
+
+
+def _finish_media_job(dl_id, url, paths, started):
+    """Record the saved files, then tell the UI, then start hooks. In that order."""
+    elapsed = time.time() - started
+    saved = _record_media_files(dl_id, url, paths, elapsed)
+    name = os.path.basename(paths[0])
+    if len(paths) > 1:
+        name += f" (+{len(paths) - 1} more)"
+    eel.download_completed(dl_id, name)()
+    log.info(f"Media job completed: {name} in {elapsed:.1f}s")
+    for path, size, speed in saved:
+        threading.Thread(target=_run_post_hooks, args=(path, url, None, size, speed, elapsed),
+                         daemon=True).start()
+
+
+def _fail_media_job(dl_id, url, cancel_event, work, error):
+    """End a job that raised. A cancel is not an error."""
+    if cancel_event.is_set():
+        log.info(f"Media job cancelled: {dl_id}")
+        return
+    message = str(error)
+    if work.finals and not work.keep:
+        # A post with several videos: keep the ones that did finish.
+        try:
+            kept = _record_media_files(dl_id, url, work.publish(), 0)
+            message += f" ({len(kept)} finished file(s) were saved)"
+        except Exception as e:
+            log.warning(f"Could not save finished files: {e}")
+    log.error(f"Media job failed: {url}: {message}", exc_info=error)
+    eel.download_error(dl_id, message)()
+
+
 def _run_video_download_muted(url, dl_id, format_id):
     """Download video without audio (muted version)."""
-    import yt_dlp
+    started = time.time()
+    cancel_event, work = _start_media_job(dl_id)
 
     try:
         # Map quality presets to video-only format strings
@@ -342,7 +429,6 @@ def _run_video_download_muted(url, dl_id, format_id):
         }
         video_format = video_only_map.get(format_id, f"bestvideo[height<={format_id}]" if format_id.isdigit() else "bestvideo/best")
 
-        dest_folder = cfg.get("download_dir")
         eel.update_progress({
             "download_id": dl_id, "percent": 0,
             "speed_formatted": "Downloading muted...", "eta_formatted": "",
@@ -350,6 +436,7 @@ def _run_video_download_muted(url, dl_id, format_id):
         })()
 
         def progress_hook(d):
+            _stop_if_cancelled(cancel_event)
             try:
                 if d["status"] == "downloading":
                     total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
@@ -374,34 +461,30 @@ def _run_video_download_muted(url, dl_id, format_id):
 
         ydl_opts = {
             "format": video_format,
-            "outtmpl": os.path.join(dest_folder, "%(title)s_muted.%(ext)s"),
             "quiet": True, "no_warnings": True,
             "progress_hooks": [progress_hook],
             "noplaylist": True,
             "postprocessor_args": {"ffmpeg": ["-an"]},  # strip audio
             **_get_ydl_cookie_opts(),
+            **work.ydl_opts(suffix="_muted"),
         }
 
         import io, sys
         old_stderr = sys.stderr
         sys.stderr = io.StringIO()
         try:
-            info, prepared = _ytdlp_extract_download(ydl_opts, url)
-            filename = prepared if prepared else "video_muted"
+            _ytdlp_extract_download(ydl_opts, url)
         finally:
             sys.stderr = old_stderr
 
-        display = os.path.basename(filename) if filename else "video_muted"
-        eel.download_completed(dl_id, display)()
-        log.info(f"Muted download completed: {display}")
-
-        # Post-download hooks (non-blocking)
-        _filepath = filename if filename and os.path.isabs(filename) else os.path.join(dest_folder, display)
-        threading.Thread(target=_run_post_hooks, args=(_filepath, url), daemon=True).start()
+        _stop_if_cancelled(cancel_event)
+        _finish_media_job(dl_id, url, work.publish(), started)
 
     except Exception as e:
-        log.error(f"Muted download failed: {e}")
-        eel.download_error(dl_id, str(e))()
+        _fail_media_job(dl_id, url, cancel_event, work, e)
+    finally:
+        _active_engines.pop(dl_id, None)
+        work.close()
 
 
 # ── Playlist Extraction ──
@@ -586,19 +669,19 @@ def download_playlist(videos, quality="720", muted=False):
             # stream instead would leave a .webm/.m4a that opens in a video
             # player rather than the audio track the user asked for.
             short_name = _safe_filename(title, "mp3") if title else url[:60]
-            eel.add_download_card(dl_id, short_name, url, 0)()
+            eel.add_download_card(dl_id, short_name, url, 0, False)()
             eel.spawn(_run_audio_extraction, url, dl_id, "mp3")
             continue
 
         # Download with audio
         short_name = _safe_filename(title, "mp4") if title else url[:60]
-        eel.add_download_card(dl_id, short_name, url, 0)()
+        eel.add_download_card(dl_id, short_name, url, 0, False)()
         eel.spawn(_run_video_download, url, dl_id, format_id)
 
         # Also download muted version if requested
         if muted:
             dl_id_muted = _make_dl_id(url + "_muted")
-            eel.add_download_card(dl_id_muted, f"{short_name} (muted)", url, 0)()
+            eel.add_download_card(dl_id_muted, f"{short_name} (muted)", url, 0, False)()
             eel.spawn(_run_video_download_muted, url, dl_id_muted, quality)
 
 
@@ -614,7 +697,7 @@ def download_playlist_transcripts(videos, lang="en", output_format="srt"):
             continue
         dl_id = _make_dl_id(url + "_transcript")
         title = v.get("title", "video")
-        eel.add_download_card(dl_id, f"{title[:50]} (transcript)", url, 0)()
+        eel.add_download_card(dl_id, f"{title[:50]} (transcript)", url, 0, False)()
         eel.spawn(_run_transcript_download, url, dl_id, lang, output_format)
 
 
@@ -768,7 +851,7 @@ def _extract_formats(url):
 
         # Fall back to direct download
         dl_id = _make_dl_id(url)
-        eel.add_download_card(dl_id, url[:60], url, 0)()
+        eel.add_download_card(dl_id, url[:60], url, 0, False)()
         eel.spawn(_run_video_download, url, dl_id, "best")
 
 
@@ -852,7 +935,7 @@ def _detect_browser_for_cookies():
         sys.stderr = old_stderr
 
 
-def _build_turbo_opts(format_id, dest_folder, progress_hook):
+def _build_turbo_opts(format_id, work, progress_hook):
     """Build yt-dlp options with every speed optimization available.
 
     NOTE: aria2c is NOT used as external downloader because it bypasses
@@ -866,14 +949,16 @@ def _build_turbo_opts(format_id, dest_folder, progress_hook):
 
     ydl_opts = {
         "format": format_id,
-        "outtmpl": os.path.join(dest_folder, "%(title)s.%(ext)s"),
         "quiet": True,
         "no_warnings": True,
         "progress_hooks": [progress_hook],
+        **work.ydl_opts(),
         "noplaylist": True,
         "retries": 10,
         "fragment_retries": 10,
         "noprogress": False,
+        # Keep False: a retry may pick another format under the same file name,
+        # and continuing would join two different streams.
         "continuedl": False,
 
         # ── TURBO: 16 parallel fragment threads (doubled from 8) ──
@@ -902,24 +987,8 @@ def _build_turbo_opts(format_id, dest_folder, progress_hook):
 
     log.info(f"TURBO: yt-dlp native ({n_frags} concurrent fragments, 10MB chunks)")
 
-    # ── TURBO: Use browser cookies for auth + higher rate limits ──
-    if cfg.get("use_browser_cookies", True):
-        browser = _detect_browser_for_cookies()
-        if browser:
-            ydl_opts["cookiesfrombrowser"] = (browser,)
-            log.info(f"TURBO: using cookies from {browser}")
-
-    # ── Cookie file fallback (for Instagram, Twitter, etc.) ──
-    cookie_file = cfg.get("cookie_file")
-    if cookie_file and os.path.exists(cookie_file) and "cookiesfrombrowser" not in ydl_opts:
-        ydl_opts["cookiefile"] = cookie_file
-        log.info(f"TURBO: using cookie file {cookie_file}")
-
-    # ── ffmpeg location (custom path or resolved from PATH) ──
-    from core.compressor import _get_ffmpeg_exe
-    ffmpeg_exe = _get_ffmpeg_exe("ffmpeg")
-    if os.path.isfile(ffmpeg_exe):
-        ydl_opts["ffmpeg_location"] = os.path.dirname(os.path.abspath(ffmpeg_exe))
+    # Cookies and ffmpeg location
+    ydl_opts.update(_get_ydl_cookie_opts())
 
     return ydl_opts
 
@@ -1055,6 +1124,10 @@ def _run_video_download(url, dl_id, format_id):
     """
     import yt_dlp
 
+    started = time.time()
+    cancel_event, work = _start_media_job(dl_id)
+    info = None
+
     try:
         # Show card immediately
         eel.update_progress({
@@ -1066,17 +1139,8 @@ def _run_video_download(url, dl_id, format_id):
             "connections": 0,
         })()
 
-        final_filename = None
-        final_filesize = 0
-        start_time = time.time()
-        peak_speed = 0
-        cancel_event = threading.Event()
-        _active_engines[dl_id] = {"cancel_event": cancel_event, "type": "ytdlp"}
-
         def progress_hook(d):
-            nonlocal final_filename, final_filesize, peak_speed
-            if cancel_event.is_set():
-                raise Exception("Cancelled")
+            _stop_if_cancelled(cancel_event)
             try:
                 if d["status"] == "downloading":
                     total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
@@ -1084,12 +1148,6 @@ def _run_video_download(url, dl_id, format_id):
                     speed = d.get("speed") or 0
                     eta = d.get("eta") or 0
                     percent = (downloaded / total * 100) if total > 0 else 0
-                    final_filesize = total
-
-                    # Track peak speed
-                    if speed > peak_speed:
-                        peak_speed = speed
-
                     if speed > 1048576:
                         speed_str = f"{speed / 1048576:.1f} MB/s"
                     elif speed > 1024:
@@ -1130,8 +1188,6 @@ def _run_video_download(url, dl_id, format_id):
                     })()
 
                 elif d["status"] == "finished":
-                    final_filename = d.get("filename")
-                    elapsed = time.time() - start_time
                     eel.update_progress({
                         "download_id": dl_id,
                         "percent": 99,
@@ -1145,138 +1201,62 @@ def _run_video_download(url, dl_id, format_id):
             except Exception as e:
                 log.warning(f"Progress hook error: {e}")
 
-        dest_folder = cfg.get("download_dir")
+        def attempt():
+            nonlocal info
+            _stop_if_cancelled(cancel_event)
 
-        # First extract info to get filename for the card
-        extract_opts = {
-            "format": format_id,
-            "quiet": True,
-            "no_warnings": True,
-            "noplaylist": True,
-        }
-
-        # Use cookies during extraction too (for age-restricted / members content)
-        if cfg.get("use_browser_cookies", True):
-            browser = _detect_browser_for_cookies()
-            if browser:
-                extract_opts["cookiesfrombrowser"] = (browser,)
-
-        info = None
-        try:
-            with yt_dlp.YoutubeDL(extract_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-        except Exception as e:
-            if "cookie" in str(e).lower():
-                # Cookie loading failed — retry without cookies
-                log.warning(f"Cookie error during extraction, retrying without cookies: {e}")
-                extract_opts.pop("cookiesfrombrowser", None)
-                with yt_dlp.YoutubeDL(extract_opts) as ydl:
-                    info = ydl.extract_info(url, download=False)
-            else:
-                raise
-
-        if info:
-            title = info.get("title", "video")
-            ext = info.get("ext", "mp4")
-            filename = _safe_filename(title, ext)
-            filesize = info.get("filesize") or info.get("filesize_approx") or 0
-            eel.add_download_card(dl_id, filename, url, filesize)()
-        else:
-            eel.add_download_card(dl_id, "Video", url, 0)()
-
-        # Clean up stale partial files from previous attempts
-        if info:
-            expected_path = os.path.join(dest_folder, _safe_filename(title, ext))
-            for suffix in [".part", ".ytdl", ".temp"]:
-                stale = expected_path + suffix
-                if os.path.exists(stale):
-                    try:
-                        os.remove(stale)
-                        log.info(f"Cleaned up stale file: {stale}")
-                    except OSError:
-                        pass
-
-        # Build turbo download options
-        ydl_opts = _build_turbo_opts(format_id, dest_folder, progress_hook)
-
-        # Apply subtitle preferences if enabled
-        if _subtitle_prefs.get("enabled"):
-            ydl_opts["writesubtitles"] = True
-            ydl_opts["writeautomaticsub"] = _subtitle_prefs.get("auto", True)
-            ydl_opts["subtitleslangs"] = [_subtitle_prefs.get("lang", "en")]
-            ydl_opts["subtitlesformat"] = "srt/vtt/best"
-
-        n_frags = cfg.get("concurrent_fragments", 16)
-        log.info(f"TURBO downloading: format={format_id} | "
-                 f"frags={n_frags} | chunk=10MB")
-
-        # Resilient download: recovers from cookie failures and YouTube 403s
-        # (retries with alternate player clients that don't need a PO token).
-        _ytdlp_run(ydl_opts, url)
-
-        elapsed = time.time() - start_time
-        avg_speed = final_filesize / max(elapsed, 0.001) if final_filesize else 0
-
-        display_name = os.path.basename(final_filename) if final_filename else (filename if info else "Video")
-        eel.download_completed(dl_id, display_name)()
-
-        # Post-download hooks (non-blocking)
-        _hook_path = final_filename or os.path.join(dest_folder, display_name)
-        threading.Thread(target=_run_post_hooks, args=(_hook_path, url, None, final_filesize, avg_speed, elapsed), daemon=True).start()
-
-        if avg_speed > 1048576:
-            speed_summary = f"{avg_speed / 1048576:.1f} MB/s avg"
-        else:
-            speed_summary = f"{avg_speed / 1024:.0f} KB/s avg"
-        peak_summary = f"{peak_speed / 1048576:.1f} MB/s peak" if peak_speed > 1048576 else ""
-        log.info(f"TURBO completed: {display_name} | {speed_summary} | {peak_summary} | {elapsed:.1f}s")
-
-        # Auto-categorize
-        if cfg.get("auto_categorize") and final_filename and os.path.exists(final_filename):
-            cat = get_category_folder(os.path.basename(final_filename))
-            if cat:
-                cat_path = os.path.join(dest_folder, cat)
-                os.makedirs(cat_path, exist_ok=True)
-                new_path = os.path.join(cat_path, os.path.basename(final_filename))
+            # First extract info to get filename for the card
+            if info is None:
+                extract_opts = {
+                    "format": format_id,
+                    "quiet": True,
+                    "no_warnings": True,
+                    "noplaylist": True,
+                    **_get_ydl_cookie_opts(),
+                }
                 try:
-                    os.rename(final_filename, new_path)
-                except OSError:
-                    pass
+                    with yt_dlp.YoutubeDL(extract_opts) as ydl:
+                        info = ydl.extract_info(url, download=False)
+                except Exception as e:
+                    if "cookie" not in str(e).lower() or "cookiesfrombrowser" not in extract_opts:
+                        raise
+                    # Browser cookie loading failed — retry without cookies
+                    log.warning(f"Cookie error during extraction, retrying without cookies: {e}")
+                    extract_opts.pop("cookiesfrombrowser")
+                    with yt_dlp.YoutubeDL(extract_opts) as ydl:
+                        info = ydl.extract_info(url, download=False)
+
+                if info:
+                    filesize = info.get("filesize") or info.get("filesize_approx") or 0
+                    card_name = _safe_filename(info.get("title", "video"), info.get("ext", "mp4"))
+                    eel.add_download_card(dl_id, card_name, url, filesize, False)()
+                else:
+                    eel.add_download_card(dl_id, "Video", url, 0, False)()
+                _stop_if_cancelled(cancel_event)
+
+            # Build turbo download options
+            ydl_opts = _build_turbo_opts(format_id, work, progress_hook)
+
+            # Apply subtitle preferences if enabled
+            if _subtitle_prefs.get("enabled"):
+                ydl_opts["writesubtitles"] = True
+                ydl_opts["writeautomaticsub"] = _subtitle_prefs.get("auto", True)
+                ydl_opts["subtitleslangs"] = [_subtitle_prefs.get("lang", "en")]
+                ydl_opts["subtitlesformat"] = "srt/vtt/best"
+
+            # Resilient download: recovers from cookie failures and YouTube 403s
+            # (retries with alternate player clients that don't need a PO token).
+            _ytdlp_run(ydl_opts, url)
+
+        _with_auto_retry(dl_id, cancel_event, attempt)
+        _stop_if_cancelled(cancel_event)  # cancelled while ffmpeg was merging
+        _finish_media_job(dl_id, url, work.publish(), started)
 
     except Exception as e:
-        # Auto-retry logic
-        if cfg.get("auto_retry"):
-            max_retries = cfg.get("max_retries", 3)
-            for attempt in range(1, max_retries + 1):
-                log.warning(f"Video download failed (attempt {attempt}/{max_retries}), retrying: {e}")
-                eel.update_progress({
-                    "download_id": dl_id, "percent": 0,
-                    "speed_formatted": f"Retrying ({attempt}/{max_retries})...",
-                    "eta_formatted": "", "status": "downloading", "connections": 0,
-                })()
-                time.sleep(5)
-                try:
-                    ydl_opts = _build_turbo_opts(format_id, dest_folder, progress_hook)
-                    if _subtitle_prefs.get("enabled"):
-                        ydl_opts["writesubtitles"] = True
-                        ydl_opts["writeautomaticsub"] = _subtitle_prefs.get("auto", True)
-                        ydl_opts["subtitleslangs"] = [_subtitle_prefs.get("lang", "en")]
-                        ydl_opts["subtitlesformat"] = "srt/vtt/best"
-                    _ytdlp_run(ydl_opts, url)
-                    log.info(f"Retry {attempt} succeeded for {url}")
-                    display_name = os.path.basename(final_filename) if final_filename else "Video"
-                    eel.download_completed(dl_id, display_name)()
-                    break
-                except Exception as retry_err:
-                    e = retry_err
-                    if attempt == max_retries:
-                        log.error(f"Video download failed after {max_retries} retries: {e}\n{traceback.format_exc()}")
-                        eel.download_error(dl_id, str(e))()
-        else:
-            log.error(f"Video download failed: {e}\n{traceback.format_exc()}")
-            eel.download_error(dl_id, str(e))()
+        _fail_media_job(dl_id, url, cancel_event, work, e)
     finally:
         _active_engines.pop(dl_id, None)
+        work.close()
 
 
 # ── SwarmEngine Download ──
@@ -1378,6 +1358,8 @@ def _run_swarm_download(direct_url, dl_id, filename, http_headers, allow_web_pag
         display_name = result.get("filename", filename)
         file_hash = result.get("hash")
         eel.download_completed(dl_id, display_name, file_hash)()
+        if result.get("warning"):
+            eel.show_error(result["warning"])()
         log.info(f"Completed: {display_name}")
 
         # Post-download hooks (non-blocking)
@@ -1425,6 +1407,7 @@ async def _async_engine(url, dl_id, forced_filename, http_headers,
             await engine.move_to(os.path.join(cfg.get("download_dir"), cat))
         except OSError as e:
             log.warning(f"Could not move {engine.filepath} into {cat}: {e}")
+            result["warning"] = f"{engine.filename} was saved, but could not be moved into {cat}"
 
     result["filename"] = engine.filename
     result["filepath"] = engine.filepath
@@ -1447,8 +1430,10 @@ def pause_download(download_id):
     if entry:
         if entry.get("type") == "swarm" and entry.get("engine"):
             entry["engine"].pause()
-        elif entry.get("type") == "ytdlp" and entry.get("cancel_event"):
-            entry["cancel_event"].set()
+        else:
+            # yt-dlp jobs cannot be paused: stopping one would throw the work away.
+            eel.show_error("Video and audio downloads cannot be paused. Use Cancel to stop.")()
+            return
         log.info(f"Paused download: {download_id}")
     eel.download_paused(download_id)()
 
@@ -2094,6 +2079,7 @@ def open_file(download_id):
         loop.close()
 
     if not dl or not dl.get("filepath"):
+        eel.show_error("The location of this file is not known")()
         return
 
     filepath = dl["filepath"]
@@ -2333,21 +2319,20 @@ def extract_audio(url, format_type="mp3"):
         return
     dl_id = _make_dl_id(url)
     log.info(f"Audio extraction: {url} -> {format_type}")
-    eel.add_download_card(dl_id, f"Extracting audio...", url, 0)()
+    eel.add_download_card(dl_id, f"Extracting audio...", url, 0, False)()
     eel.spawn(_run_audio_extraction, url, dl_id, format_type)
 
 
 def _run_audio_extraction(url, dl_id, format_type="mp3"):
     """Download and extract audio using yt-dlp."""
-    import yt_dlp, io, sys
+    import io, sys
+
+    started = time.time()
+    cancel_event, work = _start_media_job(dl_id)
 
     try:
-        dest_folder = cfg.get("download_dir")
-        start_time = time.time()
-        final_filename = None
-
         def progress_hook(d):
-            nonlocal final_filename
+            _stop_if_cancelled(cancel_event)
             try:
                 if d["status"] == "downloading":
                     total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
@@ -2361,7 +2346,6 @@ def _run_audio_extraction(url, dl_id, format_type="mp3"):
                         "status": "downloading", "connections": 0,
                     })()
                 elif d["status"] == "finished":
-                    final_filename = d.get("filename")
                     eel.update_progress({
                         "download_id": dl_id, "percent": 95,
                         "speed_formatted": f"Converting to {format_type.upper()}...",
@@ -2372,7 +2356,6 @@ def _run_audio_extraction(url, dl_id, format_type="mp3"):
 
         ydl_opts = {
             "format": "bestaudio/best",
-            "outtmpl": os.path.join(dest_folder, "%(title)s.%(ext)s"),
             "quiet": True, "no_warnings": True,
             "progress_hooks": [progress_hook],
             "noplaylist": True,
@@ -2382,6 +2365,7 @@ def _run_audio_extraction(url, dl_id, format_type="mp3"):
                 "preferredquality": "192",
             }],
             **_get_ydl_cookie_opts(),
+            **work.ydl_opts(),
         }
         bw_limit = cfg.get("bandwidth_limit", 0)
         if bw_limit > 0:
@@ -2390,20 +2374,18 @@ def _run_audio_extraction(url, dl_id, format_type="mp3"):
         old_stderr = sys.stderr
         sys.stderr = io.StringIO()
         try:
-            info, prepared = _ytdlp_extract_download(ydl_opts, url)
-            if info and prepared:
-                final_filename = os.path.splitext(prepared)[0] + f".{format_type}"
+            _ytdlp_extract_download(ydl_opts, url)
         finally:
             sys.stderr = old_stderr
 
-        display = os.path.basename(final_filename) if final_filename else f"audio.{format_type}"
-        eel.download_completed(dl_id, display)()
-        elapsed = time.time() - start_time
-        log.info(f"Audio extraction complete: {display} ({elapsed:.1f}s)")
+        _stop_if_cancelled(cancel_event)
+        _finish_media_job(dl_id, url, work.publish(), started)
 
     except Exception as e:
-        log.error(f"Audio extraction failed: {e}")
-        eel.download_error(dl_id, str(e))()
+        _fail_media_job(dl_id, url, cancel_event, work, e)
+    finally:
+        _active_engines.pop(dl_id, None)
+        work.close()
 
 
 @eel.expose
@@ -2414,28 +2396,29 @@ def download_transcript(url, lang="en", output_format="srt"):
         return
     dl_id = _make_dl_id(url)
     log.info(f"Transcript download: {url} -> {output_format} (lang={lang})")
-    eel.add_download_card(dl_id, "Downloading transcript...", url, 0)()
+    eel.add_download_card(dl_id, "Downloading transcript...", url, 0, False)()
     eel.spawn(_run_transcript_download, url, dl_id, lang, output_format)
 
 
 def _run_transcript_download(url, dl_id, lang="en", output_format="srt"):
     """Download subtitles via yt-dlp, then convert SRT to TXT or JSON if requested."""
-    import yt_dlp, io, sys, json as json_mod, re as re_mod, glob as glob_mod
+    import yt_dlp, io, sys, json as json_mod, re as re_mod
+
+    started = time.time()
+    cancel_event, work = _start_media_job(dl_id)
 
     try:
-        dest_folder = cfg.get("download_dir")
-
         ydl_opts = {
             "skip_download": True,
             "writesubtitles": True,
             "writeautomaticsub": True,
             "subtitleslangs": [lang],
             "subtitlesformat": "srt/vtt/best",
-            "outtmpl": os.path.join(dest_folder, "%(title)s.%(ext)s"),
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
             **_get_ydl_cookie_opts(),
+            **work.ydl_opts(),
         }
 
         old_stderr = sys.stderr
@@ -2450,13 +2433,8 @@ def _run_transcript_download(url, dl_id, lang="en", output_format="srt"):
             raise RuntimeError("Could not extract video info")
 
         # Find the downloaded subtitle file
-        base = os.path.splitext(ydl.prepare_filename(info))[0]
-        srt_path = None
-        for pattern in [f"{base}.{lang}*.srt", f"{base}.{lang}*.vtt", f"{base}*.srt", f"{base}*.vtt"]:
-            matches = glob_mod.glob(pattern)
-            if matches:
-                srt_path = matches[0]
-                break
+        subs = (info.get("requested_subtitles") or {}).values()
+        srt_path = next((sub["filepath"] for sub in subs if sub.get("filepath")), None)
 
         if not srt_path or not os.path.exists(srt_path):
             raise RuntimeError(f"No subtitle file found for language '{lang}'. This video may not have subtitles available.")
@@ -2517,13 +2495,14 @@ def _run_transcript_download(url, dl_id, lang="en", output_format="srt"):
             os.remove(srt_path)
             final_path = json_path
 
-        display = os.path.basename(final_path)
-        eel.download_completed(dl_id, display)()
-        log.info(f"Transcript download complete: {display}")
+        _stop_if_cancelled(cancel_event)
+        _finish_media_job(dl_id, url, [work.publish_one(final_path, categorize=False)], started)
 
     except Exception as e:
-        log.error(f"Transcript download failed: {e}")
-        eel.download_error(dl_id, str(e))()
+        _fail_media_job(dl_id, url, cancel_event, work, e)
+    finally:
+        _active_engines.pop(dl_id, None)
+        work.close()
 
 
 # ── File Conversion ──
@@ -2836,6 +2815,7 @@ def start_gui():
     log.info("=" * 50)
     log.info("  Frostflow — Universal Download Engine v3.0")
     log.info("=" * 50)
+    clean_stale_workdirs(cfg.get("download_dir"))
     try:
         eel.start("index.html", size=(1200, 800), mode="chrome", port=0)
     except EnvironmentError:

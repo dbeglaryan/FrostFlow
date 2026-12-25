@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import uuid
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
@@ -187,10 +188,9 @@ def _download_sync(url, dest_folder, format_selector="best", progress_hook=None)
     """Synchronous yt-dlp download (runs in thread pool)."""
     import yt_dlp
 
-    final_filename = None
+    from .media_files import MediaWorkdir
 
     def _progress_hook(d):
-        nonlocal final_filename
         if d["status"] == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
             downloaded = d.get("downloaded_bytes", 0)
@@ -210,7 +210,6 @@ def _download_sync(url, dest_folder, format_selector="best", progress_hook=None)
                 })
 
         elif d["status"] == "finished":
-            final_filename = d.get("filename")
             if progress_hook:
                 progress_hook({
                     "percent": 100,
@@ -219,19 +218,28 @@ def _download_sync(url, dest_folder, format_selector="best", progress_hook=None)
                     "eta_formatted": "",
                 })
 
+    work = MediaWorkdir(dest_folder, uuid.uuid4().hex[:16])
+    saved = []
     ydl_opts = {
         "format": format_selector,
-        "outtmpl": os.path.join(dest_folder, "%(title)s.%(ext)s"),
         "quiet": True,
         "no_warnings": True,
         "progress_hooks": [_progress_hook],
         "noplaylist": "playlist" not in url.lower(),
+        **work.ydl_opts(),
+        # A playlist URL can yield hundreds of files, so move each one as it finishes.
+        "post_hooks": [lambda path: saved.append(work.publish_one(path, categorize=False))],
     }
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([url])
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.download([url])
+    finally:
+        work.close()
 
-    return final_filename
+    if not saved:
+        raise RuntimeError("The download finished but no file was saved")
+    return saved[-1]
 
 
 async def download_with_ytdlp(url, dest_folder, format_selector="best",

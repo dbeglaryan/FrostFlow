@@ -10,6 +10,14 @@
 - A sign-in or error page is no longer saved as the file. Use "Save anyway" or `--allow-web-page` to keep it
 - A link works again after its retries ran out
 - Large files on a slow disk no longer fill the memory
+- Video and audio files are saved as `Title [id].ext`. Two videos with one title no longer overwrite each other
+- Open, Convert and Compress find a file after it was sorted into its folder
+- Video, audio and transcript downloads appear in history and statistics, and hooks run for them
+- Cancel stops a video at once, also when auto-retry is on
+- Pause is hidden for video and audio, because it threw the download away
+- A `cookies.txt` file chosen in Settings now works for videos and wins over browser cookies
+- Unfinished videos stay in a `.frostflow-tmp` folder and not among your files. A stopped command line video download starts again from zero
+- Command line and REST results give the full path of a video
 - Compress makes a new `_compressed` file and never replaces the original
 - Compress leaves multi-page, animated and 16-bit images alone and says why
 - Compressed videos keep every audio and subtitle track. AVI, WMV, FLV and WebM become MKV

@@ -152,7 +152,7 @@ function getTypeIcon(filename) {
 // ── Exposed to Python ──
 
 eel.expose(add_download_card);
-function add_download_card(downloadId, filename, url, fileSize) {
+function add_download_card(downloadId, filename, url, fileSize, canPause = true) {
     const container = document.getElementById("downloadsContainer");
     document.getElementById("emptyState").classList.add("hidden");
 
@@ -187,7 +187,7 @@ function add_download_card(downloadId, filename, url, fileSize) {
                 </div>
             </div>
             <div class="flex items-center gap-2 flex-shrink-0 ml-3">
-                <button onclick="event.stopPropagation();pauseDownload('${downloadId}')" class="p-1.5 rounded-lg hover:bg-white/5 transition-colors" title="Pause" id="pauseBtn-${downloadId}">
+                <button onclick="event.stopPropagation();pauseDownload('${downloadId}')" class="p-1.5 rounded-lg hover:bg-white/5 transition-colors" title="Pause" id="pauseBtn-${downloadId}"${canPause ? "" : ' style="display:none"'}>
                     <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 9v6m4-6v6m7-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                 </button>
                 <button onclick="event.stopPropagation();cancelDownload('${downloadId}')" class="p-1.5 rounded-lg hover:bg-white/5 transition-colors" title="Cancel">
@@ -234,7 +234,7 @@ function add_download_card(downloadId, filename, url, fileSize) {
     container.insertBefore(card, container.firstChild);
 
     downloads.set(downloadId, {
-        filename, url, fileSize,
+        filename, url, fileSize, canPause,
         percent: 0, speed: 0, status: "downloading",
         speedHistory: [],
         lastDownloaded: 0
@@ -1427,7 +1427,7 @@ document.addEventListener("contextmenu", (e) => {
     const menu = document.getElementById("contextMenu");
 
     // Show/hide items based on status
-    document.getElementById("ctxPause").style.display = dl.status === "downloading" ? "" : "none";
+    document.getElementById("ctxPause").style.display = dl.status === "downloading" && dl.canPause ? "" : "none";
     document.getElementById("ctxRetry").style.display = dl.status === "error" ? "" : "none";
     document.getElementById("ctxOpenFile").style.display = dl.status === "completed" ? "" : "none";
     document.getElementById("ctxOpenFolder").style.display = dl.status === "completed" ? "" : "none";
@@ -1509,7 +1509,7 @@ function showContextMenu(e, downloadId) {
 
     const menu = document.getElementById("contextMenu");
 
-    document.getElementById("ctxPause").style.display = dl.status === "downloading" ? "" : "none";
+    document.getElementById("ctxPause").style.display = dl.status === "downloading" && dl.canPause ? "" : "none";
     document.getElementById("ctxRetry").style.display = dl.status === "error" ? "" : "none";
     document.getElementById("ctxOpenFile").style.display = dl.status === "completed" ? "" : "none";
     document.getElementById("ctxOpenFolder").style.display = dl.status === "completed" ? "" : "none";
