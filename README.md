@@ -283,7 +283,7 @@ Configuration is stored at `~/.frostflow/config.json`. Download history and stat
 | `auto_compress` | `false` | Compress media after download |
 | `compress_format` | `webp` | Image compression format |
 | `clipboard_monitor` | `false` | Watch clipboard for URLs |
-| `use_browser_cookies` | `true` | Extract cookies from browser |
+| `read_browser_cookies` | `false` | Let the window use the logins of an installed browser for video sites. The command line and the REST server never do |
 | `proxy` | `null` | HTTP or SOCKS5 proxy URL |
 | `post_download_hooks` | `[]` | Shell commands to run on completion |
 | `webhook_url` | `""` | POST notifications on completion |

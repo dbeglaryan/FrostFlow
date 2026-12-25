@@ -62,6 +62,13 @@ def redact_log_record(record):
     return True
 
 
+def json_ld_types(value):
+    """Return a JSON-LD @type as a list of lower-case names. It may be a string,
+    a list, null or anything else a page author typed."""
+    values = value if isinstance(value, list) else [value]
+    return [v.rsplit("/", 1)[-1].lower() for v in values if isinstance(v, str)]
+
+
 def sanitize_filename(name):
     name = unquote(name)
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)

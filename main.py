@@ -237,7 +237,7 @@ def _get_ydl_cookie_opts():
     else:
         if cookie_file:
             log.warning(f"Cookie file not found: {cookie_file}")
-        if cfg.get("use_browser_cookies", True):
+        if cfg.get("read_browser_cookies"):
             browser = _detect_browser_for_cookies()
             if browser:
                 opts["cookiesfrombrowser"] = (browser,)
@@ -1696,6 +1696,7 @@ def _run_multi_scan(page_urls):
 
     all_resources = []
     seen_urls = set()
+    failed = []
 
     try:
         for i, url in enumerate(page_urls):
@@ -1709,8 +1710,12 @@ def _run_multi_scan(page_urls):
             except Exception:
                 pass
 
-            scanner = WebsiteScanner(url)
-            resources = loop.run_until_complete(scanner.scan())
+            try:
+                resources = loop.run_until_complete(WebsiteScanner(url).scan())
+            except Exception as e:  # one bad page must not lose the others
+                log.warning(f"Skipped {url}: {type(e).__name__}: {e}")
+                failed.append(url)
+                continue
 
             for r in resources:
                 if r["url"] not in seen_urls:
@@ -1720,6 +1725,8 @@ def _run_multi_scan(page_urls):
                     all_resources.append(r)
 
         eel.scan_results(page_urls[0] if page_urls else "", all_resources)()
+        if failed:
+            eel.show_error(f"{len(failed)} of {len(page_urls)} pages could not be read")()
         log.info(f"Multi-page scan complete: {len(all_resources)} resources from {len(page_urls)} pages")
 
     except Exception as e:

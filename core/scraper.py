@@ -8,7 +8,9 @@ Returns structured metadata with thumbnails for visual selection.
 """
 
 import asyncio
+import base64
 import aiohttp
+import yarl
 import json
 import logging
 import os
@@ -17,7 +19,8 @@ from collections import deque
 from urllib.parse import urljoin, urlparse, unquote, parse_qs
 from bs4 import BeautifulSoup
 from .config import Config
-from .utils import format_size, sanitize_filename
+from .robots import MAX_ROBOTS_BYTES, RobotsRules
+from .utils import format_size, host_port, json_ld_types, sanitize_filename
 
 log = logging.getLogger("frostflow.scraper")
 
@@ -144,9 +147,80 @@ _CD_FILENAME_RE = re.compile(
 )
 
 
+class ScanError(Exception):
+    """The page could not be read. The message is meant for the user."""
+
+
+def _check_address(url):
+    try:
+        parsed = urlparse(url)
+        parsed.port  # raises for a port that is not a number
+    except ValueError:
+        parsed = None
+    if not parsed or parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ScanError("This is not a web address. It should start with http:// or https://")
+
+
+def _fetch_problem(error):
+    return "The site did not answer in time" if isinstance(error, asyncio.TimeoutError) \
+        else f"The site could not be reached: {error}"
+
+
+_META_CHARSET_RE = re.compile(rb'''<meta[^>]{0,200}?charset\s*=\s*["']?\s*([\w.:-]+)''', re.IGNORECASE)
+
+# Browsers read these labels as their larger superset. Python does not.
+_CHARSET_SUPERSET = {
+    "iso-8859-1": "cp1252", "latin1": "cp1252", "us-ascii": "cp1252", "ascii": "cp1252",
+    "gb2312": "gb18030", "gbk": "gb18030",
+    "shift_jis": "cp932", "shift-jis": "cp932", "sjis": "cp932", "x-sjis": "cp932",
+    "euc-kr": "cp949", "ks_c_5601-1987": "cp949",
+}
+
+
+def _decode_html(body, header_charset=None):
+    """Decode a page: BOM, then HTTP header, then meta tag, then UTF-8. Never raises."""
+    if body[:3] == b"\xef\xbb\xbf":
+        return body[3:].decode("utf-8", errors="replace")
+    if body[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return body.decode("utf-16", errors="replace")
+    meta = _META_CHARSET_RE.search(body[:4096])
+    declared = meta.group(1).decode("ascii", "ignore").lower() if meta else None
+    if declared and declared.startswith(("utf-16", "utf-32")):
+        declared = "utf-8"  # we could read the tag as ASCII, so the page is not UTF-16
+    names = [header_charset, declared, "utf-8"]
+    names = [_CHARSET_SUPERSET.get(n.lower(), n) for n in names if n]
+    for name in names:
+        try:
+            return body.decode(name)
+        except (LookupError, UnicodeError):
+            continue
+    # No name fits every byte. Use the first known one and keep the rest of the page.
+    for name in names:
+        try:
+            return body.decode(name, errors="replace")
+        except (LookupError, UnicodeError):
+            continue
+    return ""
+
+
+def _strip_login(url):
+    """Split http://user:pass@host/ into the plain URL and its login header."""
+    try:
+        parsed = yarl.URL(url)
+        if parsed.user is None and parsed.password is None:
+            return url, {}
+        login = f"{parsed.user or ''}:{parsed.password or ''}".encode()
+        return str(parsed.with_user(None)), {"Authorization": "Basic " + base64.b64encode(login).decode()}
+    except ValueError:
+        return url, {}
+
+
 def _get_extension(url):
     """Extract file extension from URL, ignoring query params."""
-    path = urlparse(url).path.rstrip("/")
+    try:
+        path = urlparse(url).path.rstrip("/")
+    except ValueError:  # for example http://[your-server]/setup
+        return ""
     if "." in os.path.basename(path):
         return os.path.splitext(path)[1].lstrip(".").lower()
     return ""
@@ -257,15 +331,16 @@ class WebsiteScanner:
     """
 
     def __init__(self, url, max_head_requests=100):
+        _check_address(url)
         self.url = url
-        self.base_url = f"{urlparse(url).scheme}://{urlparse(url).netloc}"
+        self.base_url = f"{urlparse(url).scheme}://{host_port(url)}"
         self.cfg = Config().load()
         self.max_head_requests = max_head_requests
         self.resources = []  # list of resource dicts
         self._seen_urls = set()  # normalized URLs for dedup
 
     async def scan(self, progress_callback=None):
-        """Scan the website and return all found resources."""
+        """Scan the website and return all found resources. Raises ScanError if the page cannot be read."""
         log.info(f"Scanning: {self.url}")
 
         ua = self.cfg.get("user_agent")
@@ -287,15 +362,13 @@ class WebsiteScanner:
             try:
                 async with session.get(self.url, allow_redirects=True) as resp:
                     if resp.status >= 400:
-                        log.error(f"Scanner: HTTP {resp.status} fetching {self.url}")
-                        return []
-                    html = await resp.text()
+                        raise ScanError(f"The site answered HTTP {resp.status}")
+                    html = _decode_html(await resp.read(), resp.charset)
                     # Update base URL in case of redirects
                     final_url = str(resp.url)
-                    self.base_url = f"{urlparse(final_url).scheme}://{urlparse(final_url).netloc}"
-            except Exception as e:
-                log.error(f"Scanner: Failed to fetch {self.url}: {e}")
-                return []
+                    self.base_url = f"{urlparse(final_url).scheme}://{host_port(final_url)}"
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError) as e:
+                raise ScanError(_fetch_problem(e)) from e
 
             if progress_callback:
                 progress_callback({"stage": "parsing", "found": 0})
@@ -596,31 +669,28 @@ class WebsiteScanner:
                 continue
             try:
                 data = json.loads(script.string)
-            except (json.JSONDecodeError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 continue
 
             # Handle both single objects and arrays
             items = data if isinstance(data, list) else [data]
             for item in items:
-                self._extract_json_ld_item(item, page_url)
                 # Check @graph for nested items
-                if isinstance(item, dict) and "@graph" in item:
-                    graph = item["@graph"]
-                    if isinstance(graph, list):
-                        for g_item in graph:
-                            self._extract_json_ld_item(g_item, page_url)
+                graph = item.get("@graph") if isinstance(item, dict) else None
+                for entry in [item] + (graph if isinstance(graph, list) else []):
+                    try:
+                        self._extract_json_ld_item(entry, page_url)
+                    except Exception as e:  # one odd block must not lose the page
+                        log.warning(f"Skipped a JSON-LD item on {page_url}: {type(e).__name__}: {e}")
 
     def _extract_json_ld_item(self, item, page_url):
         """Extract media from a single JSON-LD item."""
         if not isinstance(item, dict):
             return
 
-        item_type = item.get("@type", "")
-        if isinstance(item_type, list):
-            item_type = item_type[0] if item_type else ""
-        item_type_lower = item_type.lower()
+        item_types = " ".join(json_ld_types(item.get("@type")))
 
-        if "video" in item_type_lower:
+        if "video" in item_types:
             # VideoObject
             for key in ("contentUrl", "embedUrl", "url"):
                 val = item.get(key)
@@ -640,7 +710,7 @@ class WebsiteScanner:
                         # Also detect embeds
                         self._detect_embed(url, page_url)
 
-        elif "audio" in item_type_lower:
+        elif "audio" in item_types:
             # AudioObject
             for key in ("contentUrl", "url"):
                 val = item.get(key)
@@ -650,7 +720,7 @@ class WebsiteScanner:
                         name = item.get("name", "JSON-LD Audio")
                         self._add_resource(url, "audio", name, source_page=page_url)
 
-        elif "image" in item_type_lower:
+        elif "image" in item_types:
             # ImageObject
             for key in ("contentUrl", "url"):
                 val = item.get(key)
@@ -763,14 +833,19 @@ class WebsiteScanner:
         if not url or _is_data_uri(url):
             return None
         url = url.strip()
-        if url.startswith("//"):
-            url = "https:" + url
-        elif url.startswith("/"):
-            url = self.base_url + url
-        elif not url.startswith("http"):
-            url = urljoin(base, url)
-        # Strip fragments
-        url = url.split("#")[0]
+        try:
+            if url.startswith("//"):
+                url = "https:" + url
+            elif url.startswith("/"):
+                url = self.base_url + url
+            elif not url.startswith("http"):
+                url = urljoin(base, url)
+            # Strip fragments
+            url = url.split("#")[0]
+            urlparse(url)  # raises for http://[your-server]/ and similar
+        except ValueError:
+            log.debug(f"Skipped a malformed link: {url!r}")
+            return None
         return url if url else None
 
     def _parse_srcset(self, srcset, base):
@@ -829,7 +904,7 @@ class WebsiteScanner:
             "filename": filename,
             "extension": ext.upper() if ext else "?",
             "category": category,
-            "label": label[:100] if label else "",
+            "label": label[:100] if isinstance(label, str) else "",
             "size": 0,
             "size_formatted": "?",
             "thumbnail": thumbnail,
@@ -932,21 +1007,42 @@ class SiteCrawler:
     """
 
     def __init__(self, url, max_depth=3, max_pages=500, delay=0.2):
-        self.start_url = url
-        parsed = urlparse(url)
-        self.domain = parsed.netloc
-        self.scheme = parsed.scheme or "https"
-        self.base_url = f"{self.scheme}://{self.domain}"
+        _check_address(url)
+        self.start_url, self._login = _strip_login(url)
+        self._set_site(self.start_url)
         self.max_depth = max_depth
         self.max_pages = max_pages
         self.delay = delay
         self.cfg = Config().load()
         self.pages = []
-        self._seen = set()
-        self._disallowed = []
+        self._seen = set()      # every URL put in the queue
+        self._stored = set()    # final URLs, after redirects, that were kept
+        self._robots = RobotsRules()
+        self.robots_skipped = 0
+
+    def _set_site(self, url):
+        """Take the site from a URL. Never holds a login, see _login_for."""
+        parsed = urlparse(_strip_login(url)[0])
+        self.domain = parsed.netloc
+        self.scheme = parsed.scheme or "https"
+        self.base_url = f"{self.scheme}://{self.domain}"
+
+    def _login_for(self, url):
+        """The login typed in the start URL. Only for that site, or its https version."""
+        a, b = urlparse(self.start_url), urlparse(url)
+        same = a[:2] == b[:2] or (
+            (a.scheme, b.scheme) == ("http", "https") and a.hostname == b.hostname
+            and a.port in (None, 80) and b.port in (None, 443))
+        return self._login if same else {}
+
+    def _blocked_error(self):
+        return ScanError(f"robots.txt on {self.domain} does not allow crawling this page")
 
     async def crawl(self, progress_callback=None):
-        """Crawl the site and return list of discovered pages."""
+        """Crawl the site and return list of discovered pages.
+
+        Raises ScanError when the start page cannot be read or robots.txt blocks it.
+        """
         log.info(f"Crawling site: {self.base_url} (depth={self.max_depth}, max={self.max_pages})")
 
         ua = self.cfg.get("user_agent")
@@ -974,12 +1070,45 @@ class SiteCrawler:
             while queue and len(self.pages) < self.max_pages:
                 url, depth = queue.popleft()
 
+                if self._normalize_url(url) in self._stored:
+                    continue  # an earlier link already redirected here
                 if self._is_disallowed(url):
+                    if depth == 0:
+                        raise self._blocked_error()
+                    self.robots_skipped += 1
                     continue
 
-                page_info = await self._fetch_page(session, url, depth)
+                # Wait before every request after the first, also after a page we drop
+                delay = max(self.delay, self._robots.crawl_delay)
+                if delay > 0 and depth > 0:
+                    await asyncio.sleep(delay)
+
+                domain = self.domain
+                try:
+                    page_info = await self._fetch_page(session, url, depth)
+                except Exception as e:  # one bad page must not lose the others
+                    if depth == 0:
+                        raise
+                    log.warning(f"Skipped {url}: {type(e).__name__}: {e}")
+                    continue
                 if not page_info:
                     continue
+
+                # Check again where the redirects ended
+                final_url = page_info["url"]
+                if self.domain != domain:  # only the start page can move the site
+                    await self._fetch_robots(session)
+                if not self._is_same_domain(final_url):
+                    continue
+                if self._is_disallowed(final_url):
+                    if depth == 0:
+                        raise self._blocked_error()
+                    self.robots_skipped += 1
+                    continue
+                final_norm = self._normalize_url(final_url)
+                if final_norm in self._stored:
+                    continue
+                self._stored.add(final_norm)
 
                 self.pages.append(page_info)
 
@@ -1000,10 +1129,6 @@ class SiteCrawler:
                             self._seen.add(norm)
                             queue.append((link, depth + 1))
 
-                # Rate limit
-                if self.delay > 0:
-                    await asyncio.sleep(self.delay)
-
             # Clean up internal _links field
             for page in self.pages:
                 page.pop("_links", None)
@@ -1012,60 +1137,51 @@ class SiteCrawler:
         return self.pages
 
     async def _fetch_robots(self, session):
-        """Fetch and parse robots.txt for disallowed paths."""
+        """Fetch and parse robots.txt. No file, or no answer, means no rules."""
+        self._robots = RobotsRules()
         robots_url = f"{self.base_url}/robots.txt"
         try:
-            async with session.get(robots_url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+            async with session.get(robots_url, headers=self._login_for(robots_url),
+                                   timeout=aiohttp.ClientTimeout(total=5)) as resp:
                 if resp.status == 200:
-                    text = await resp.text()
-                    self._parse_robots(text)
-                    log.debug(f"robots.txt: {len(self._disallowed)} disallowed paths")
-        except Exception:
-            pass  # No robots.txt or fetch failed — allow everything
-
-    def _parse_robots(self, text):
-        """Parse robots.txt and extract Disallow rules for our user-agent."""
-        applies = False
-        for line in text.splitlines():
-            line = line.strip()
-            if line.startswith("#") or not line:
-                continue
-            if line.lower().startswith("user-agent:"):
-                agent = line.split(":", 1)[1].strip().lower()
-                applies = agent == "*" or "bot" not in self.cfg.get("user_agent", "").lower()
-            elif applies and line.lower().startswith("disallow:"):
-                path = line.split(":", 1)[1].strip()
-                if path:
-                    self._disallowed.append(path)
+                    body = (await resp.read())[:MAX_ROBOTS_BYTES]
+                    self._robots = RobotsRules(body.decode("utf-8-sig", errors="replace"))
+                    log.debug(f"robots.txt: {len(self._robots.rules)} rules")
+        except Exception as e:
+            log.debug(f"robots.txt not read: {e}")
 
     def _is_disallowed(self, url):
-        """Check if URL path is blocked by robots.txt."""
-        path = urlparse(url).path
-        for rule in self._disallowed:
-            if path.startswith(rule):
-                return True
-        return False
+        """Check if the URL is blocked by robots.txt."""
+        return not self._robots.allowed(url)
 
     async def _fetch_page(self, session, url, depth):
         """Fetch a page and extract metadata + internal links."""
         try:
             async with session.get(
-                url, allow_redirects=True,
+                url, allow_redirects=True, headers=self._login_for(url),
                 timeout=aiohttp.ClientTimeout(total=15)
             ) as resp:
+                problem = None
                 if resp.status >= 400:
+                    problem = f"The site answered HTTP {resp.status}"
+                elif "html" not in resp.headers.get("Content-Type", ""):
+                    problem = "This address is not a web page"
+                if problem:
+                    if depth == 0:
+                        raise ScanError(problem)
                     return None
 
-                content_type = resp.headers.get("Content-Type", "")
-                if "text/html" not in content_type:
-                    return None
-
-                html = await resp.text(errors="replace")
+                html = _decode_html(await resp.read(), resp.charset)
                 final_url = str(resp.url)
 
-        except Exception as e:
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError) as e:
+            if depth == 0:
+                raise ScanError(_fetch_problem(e)) from e
             log.debug(f"Crawl fetch failed: {url}: {e}")
             return None
+
+        if depth == 0:
+            self._set_site(final_url)  # example.com may have sent us to www.example.com
 
         soup = BeautifulSoup(html, "lxml")
 
@@ -1123,21 +1239,24 @@ class SiteCrawler:
         """Resolve a link to absolute URL."""
         if not href or _is_data_uri(href):
             return None
-        href = href.strip()
-        if href.startswith("//"):
-            href = f"{self.scheme}:{href}"
-        elif href.startswith("/"):
-            href = self.base_url + href
-        elif not href.startswith("http"):
-            href = urljoin(base, href)
-        # Strip fragments
-        href = href.split("#")[0]
+        try:
+            href = urljoin(base, href.strip()).split("#")[0]  # strip fragments
+            urlparse(href)  # raises for http://[your-server]/ and similar
+        except ValueError:
+            log.debug(f"Skipped a malformed link: {href!r}")
+            return None
         return href if href else None
+
+    @staticmethod
+    def _host_key(netloc):
+        """example.com and www.example.com count as one site."""
+        netloc = netloc.lower()
+        return netloc[4:] if netloc.startswith("www.") else netloc
 
     def _is_same_domain(self, url):
         """Check if URL belongs to the same domain."""
         parsed = urlparse(url)
-        return parsed.netloc == self.domain
+        return self._host_key(parsed.netloc) == self._host_key(self.domain)
 
     def _normalize_url(self, url):
         """Normalize URL for deduplication."""
@@ -1149,4 +1268,4 @@ class SiteCrawler:
         if query:
             params = sorted(query.split("&"))
             query = "&".join(params)
-        return f"{parsed.scheme}://{parsed.netloc}{path}{'?' + query if query else ''}"
+        return f"{parsed.scheme}://{self._host_key(parsed.netloc)}{path}{'?' + query if query else ''}"

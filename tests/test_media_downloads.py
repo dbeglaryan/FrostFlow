@@ -28,7 +28,7 @@ needs_ffmpeg = pytest.mark.skipif(not FFMPEG, reason="ffmpeg not installed")
 @pytest.fixture
 def app(gui, tmp_path, monkeypatch):
     """The window code with sorting on, and short ways to look at files and rows."""
-    gui.configure(auto_categorize=True, use_browser_cookies=False)
+    gui.configure(auto_categorize=True)
     dest = str(tmp_path / "dl")
     hooks = []
     monkeypatch.setattr(gui.main, "_run_post_hooks",
@@ -277,7 +277,7 @@ def cookie_file(app, tmp_path):
 
 
 def test_cookie_file_wins_over_browser(app, cookie_file, monkeypatch):
-    app.cfg["use_browser_cookies"] = True
+    app.cfg["read_browser_cookies"] = True
     monkeypatch.setattr(app.main, "_detect_browser_for_cookies", lambda: "edge")
     opts = app.main._get_ydl_cookie_opts()
     assert opts["cookiefile"] == cookie_file and "cookiesfrombrowser" not in opts
