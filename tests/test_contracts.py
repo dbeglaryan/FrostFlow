@@ -16,6 +16,7 @@ JS = "\n".join(p.read_text(encoding="utf-8") for p in WEB.glob("*.js"))
 HTML = (WEB / "index.html").read_text(encoding="utf-8")
 CSS = (WEB / "app.css").read_text(encoding="utf-8")
 README = (ROOT / "README.md").read_text(encoding="utf-8")
+GUIDE = (ROOT / "docs" / "USAGE.md").read_text(encoding="utf-8")
 
 
 def python_exposed():
@@ -105,8 +106,14 @@ def test_package_metadata():
     assert packed == {p for p in WEB.rglob("*") if p.is_file()}
 
 
-def test_readme_settings_and_pictures_exist():
-    table = README[README.index("## Settings file"):]
+def test_documented_settings_and_pictures_exist():
+    table = GUIDE[GUIDE.index("## Settings file"):]
     assert set(re.findall(r"^\| `(\w+)`", table, re.M)) <= set(DEFAULT_CONFIG)
     for src in re.findall(r'(?:src|srcset)="([^"]+)"', README):
         assert src.startswith(("https://img.shields.io/", "https://github.com/")) or (ROOT / src).is_file(), src
+    # Every picture is shown, and every link to a file or a heading leads somewhere
+    assert {p.name for p in (ROOT / "docs" / "images").iterdir()} == set(re.findall(r'"docs/images/([^"]+)"', README))
+    headings = {re.sub(r"[^\w -]", "", line.lstrip("# ").lower()).replace(" ", "-") for line in GUIDE.splitlines() if line.startswith("#")}
+    for link in re.findall(r"\]\((?!https?:)([^)]+)\)", README):
+        path, _, heading = link.partition("#")
+        assert (ROOT / path).is_file() and (not heading or path == "docs/USAGE.md" and heading in headings), link

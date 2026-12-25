@@ -409,11 +409,11 @@ def test_quality_falls_back(monkeypatch):
     assert pick(monkeypatch, "480", ("137", "140")) == "137+140"
 
 
-# ── the README ──
+# ── the README and the guide ──
 
-def test_readme_examples_and_flags_exist():
+def test_documented_examples_and_flags_exist():
     parser = api.build_cli_parser()
-    text = (ROOT / "README.md").read_text("utf-8")
+    text = "".join((ROOT / name).read_text("utf-8") for name in ("README.md", "docs/USAGE.md"))
     lines = re.findall(r"^frostflow (.+)$", text, re.M)
     assert len(lines) > 10
     for line in lines:

@@ -60,7 +60,7 @@ pip install -e ".[build]"
 python scripts/build_app.py             # Windows: dist/FrostFlow and a zip of it
 dist/FrostFlow/FrostFlow.exe --check    # starts, reads its own page and ends with 0
 python -m build                         # the Python package (pip install build)
-python scripts/readme_pictures.py       # the pictures in docs/
+python scripts/readme_pictures.py       # the pictures in docs/images
 ```
 
 ## Release
