@@ -1009,6 +1009,8 @@ class SwarmEngine:
 
     def _fire_progress(self, percent, speed, eta, error=None):
         try:
+            if eta == float("inf"):  # no speed yet. JSON has no Infinity: the page would drop the message
+                eta = 0
             # Cache active connection count (avoid list comprehension in hot path)
             active = sum(1 for w in self.workers if w.status == "downloading")
             if not self.workers and self._status == "downloading":

@@ -4,6 +4,7 @@ Every success case compares the saved file with the source byte for byte.
 """
 
 import asyncio
+import json
 import os
 import sqlite3
 import time
@@ -171,6 +172,16 @@ async def test_pause_then_resume(faults, settings):
     await asyncio.wait_for(job, 10)
     assert rows("SELECT status FROM downloads") == [("paused",)]
     assert saved(await fetch(faults.url("/a.bin"))) == body
+
+
+async def test_progress_is_always_valid_json(faults, settings):
+    """The window waits for an answer to each message, so one it cannot read freezes the card."""
+    faults.add("/a.bin", random_bytes(2 * MB), rate=MB)
+    events = []
+    await SwarmEngine(faults.url("/a.bin")).execute(events.append)
+    assert events
+    for event in events:
+        json.dumps(event, allow_nan=False)
 
 
 # ── What a crash would leave ──

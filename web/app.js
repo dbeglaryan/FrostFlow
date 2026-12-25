@@ -350,7 +350,10 @@ function download_completed(downloadId, filename, hash) {
     showCompressButton(downloadId);
 
     const dl = downloads.get(downloadId);
-    if (dl) dl.status = "completed";
+    if (dl) {
+        dl.status = "completed";
+        dl.filename = filename || dl.filename;
+    }
 
     sessionCompletedCount++;
 

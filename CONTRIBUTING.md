@@ -90,7 +90,7 @@ pytest tests/ -v
 pytest tests/ -v
 
 # Specific test file
-pytest tests/test_engine.py -v
+pytest tests/test_engine_downloads.py -v
 
 # With coverage
 pytest tests/ --cov=core --cov-report=term-missing
@@ -100,7 +100,8 @@ pytest tests/ --cov=core --cov-report=term-missing
 
 - Place test files in the `tests/` directory, named `test_<module>.py`.
 - Use `pytest-asyncio` for async tests. Decorate with `@pytest.mark.asyncio`.
-- Mock external HTTP calls with `aiohttp` test utilities or `unittest.mock`.
+- Download from the local server in `tests/fault_server.py`. It can drop, refuse, lie and change files. Never contact a real site.
+- After a change to the download engine, also run `python tests/kill_stress.py 50`. It kills running downloads at random moments and checks every finished file.
 - Test both success and failure paths. Include edge cases (empty input, malformed URLs, network timeouts).
 
 ---
