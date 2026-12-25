@@ -1,43 +1,8 @@
 """Tests for main.py helper functions — _normalize_url, _make_dl_id, _safe_filename, etc."""
 
-import re
-import hashlib
-import time
-import pytest
-from unittest.mock import patch
+from tests.conftest import import_main
 
-# Import the helpers directly from main module
-import sys
-import os
-
-# Add project root to path so we can import main
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-
-def _import_main_helpers():
-    """Import helper functions from main.py, mocking out eel and GUI dependencies."""
-    # We need to mock eel since it requires Chrome/browser
-    mock_eel = type(sys)("eel")
-    mock_eel.init = lambda *a, **k: None
-    mock_eel.start = lambda *a, **k: None
-    mock_eel.expose = lambda f: f
-    sys.modules["eel"] = mock_eel
-
-    # Mock pyperclip to avoid clipboard access
-    mock_pyperclip = type(sys)("pyperclip")
-    mock_pyperclip.paste = lambda: ""
-    sys.modules["pyperclip"] = mock_pyperclip
-
-    import importlib
-    if "main" in sys.modules:
-        importlib.reload(sys.modules["main"])
-
-    import main
-    return main
-
-
-# Import once at module level
-_main = _import_main_helpers()
+_main = import_main()
 
 
 class TestNormalizeUrl:
