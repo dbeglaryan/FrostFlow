@@ -1,6 +1,34 @@
 # Changelog
 
-## Unreleased
+## 3.1.0 (not released yet)
+
+Files are never silently damaged, buttons say only what is true, and the window has a new look.
+
+### Before you update
+- FrostFlow needs Python 3.11 or newer, because yt-dlp does. The new Windows program needs no Python
+- The local REST server needs a token, so existing scripts have to send it. See below
+- Settings that never did anything are gone: `clipboard_monitor`, `schedule`, `max_redirects`, `use_aria2c`, `aria2c_connections`, `auto_compress`, `compress_images`, `compress_videos`, `compress_max_resolution`, `compress_format`, `scheduler_enabled`, `scheduler_check_interval`, `sound_on_complete`, `notification_on_complete` and `subtitle_lang`. They are ignored in an old file, and `config set` refuses a name it does not know
+
+### New look
+- The window is rebuilt: downloads first, and the tools for pages and links on a page of their own
+- It works without the internet. Before, its styles and font came from two web servers
+- Everything works with the keyboard and has a name for screen readers. Text has enough contrast in the dark and the light look, and nothing is cut off in a narrow window or at 400% zoom
+- Dark, light, or the same as the computer. The choice and the sound are remembered. Before, they were forgotten at each start
+- A setting counts at once, and a wrong value says why it was not saved. Saving no longer overwrites changes made in the file by hand
+- Paste several links into the link field, or anywhere in the window, to pick from a list
+- The kinds of files and the small pictures in "Find files on a page" work
+- A page or site that cannot be read says why, with the reason from the server. An answer that comes late no longer replaces the results of a newer search
+- "Show in folder" opens the folder of that file
+- "Remove from the list" takes away finished and failed downloads
+- Gone, because they did nothing or only decorated: Ludicrous Mode, the queue panel, the session clock, automatic compression, the subtitle language in Settings and the welcome tour
+
+### Installing
+- `pip install .` works, and the window opens from any folder
+- A program folder for Windows, with everything but ffmpeg inside
+- yt-dlp comes with the JavaScript parts that YouTube needs. `frostflow version` and Settings show them, and say when yt-dlp is old
+- The licence is MIT everywhere. Before, one file said something else
+
+### Downloads
 
 - An unfinished download ends in `.frostflow.part`. It gets its real name only when it is complete
 - Progress is saved only for bytes that are on disk, so a crash or a killed app cannot leave a damaged file that looks complete
@@ -24,8 +52,9 @@
 - Compress no longer hangs, and the window stays usable while it runs
 - Convert never overwrites an existing file, and its menu opens
 - Compression quality set in Settings now works. Old values are carried over
+- ffmpeg no longer opens black windows on Windows
 
-### Window
+### Downloads in the window
 - "Simultaneous downloads" works. Waiting downloads can be paused and cancelled
 - The window keeps answering during lookups, scans, downloads and conversions
 - Pause and Cancel take effect within a second for files. The card says so only once it is true

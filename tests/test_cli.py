@@ -418,6 +418,6 @@ def test_readme_examples_and_flags_exist():
     assert len(lines) > 10
     for line in lines:
         parser.parse_args(shlex.split(line, comments=True))
-    flags = re.search(r"### CLI Flags\n(.+?)\n---", text, re.S).group(1)
+    flags = re.search(r"\| Option \|(.+?)\n\n", text, re.S).group(1)
     known = {s for sub in parser._subparsers._group_actions[0].choices.values() for s in sub._option_string_actions}
     assert set(re.findall(r"`(--?[\w-]+)`", flags)) <= known
