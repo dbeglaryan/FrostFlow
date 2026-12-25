@@ -33,6 +33,11 @@ Files are never silently damaged, buttons say only what is true, and the window 
 - An unfinished download ends in `.frostflow.part`. It gets its real name only when it is complete
 - Progress is saved only for bytes that are on disk, so a crash or a killed app cannot leave a damaged file that looks complete
 - Resume never joins two versions of a file. A server that sends no ETag and no Last-Modified date starts over
+- Such a file is loaded over one connection, so a change on the server in the middle cannot damage it either
+- A file that the server packs on the way, although it was asked not to, is unpacked before it is saved
+- A reply without a length that is shorter than the size the server named before is tried again
+- A video with a piece that cannot be loaded is a failure. Before, the piece was left out and the video counted as finished
+- Very long names in any alphabet are shortened, and a file called `nul.txt` or `con` is saved as a normal file on every Windows
 - Downloads with the same name never overwrite each other, also when they run at the same time
 - Cancel deletes the unfinished file and is no longer reported as completed
 - A sign-in or error page is no longer saved as the file. Use "Save anyway" or `--allow-web-page` to keep it

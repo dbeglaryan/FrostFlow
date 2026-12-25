@@ -2,7 +2,10 @@
 
 from unittest.mock import patch
 
+import pytest
+
 from core.utils import (
+    PART_SUFFIX,
     format_size,
     format_speed,
     format_eta,
@@ -215,6 +218,20 @@ class TestSanitizeFilename:
     def test_empty_returns_fallback(self):
         result = sanitize_filename("")
         assert result.startswith("frostflow_")
+
+    @pytest.mark.parametrize("name", ["\N{GRINNING FACE}" * 190 + ".zip", "\u0439" * 230 + ".zip", "x." + "e" * 300, "a" * 400 + ".zip"])
+    def test_every_name_fits_on_the_disk(self, tmp_path, name):
+        """Windows counts 255 UTF-16 units and Linux 255 bytes, with our ending for unfinished files."""
+        result = sanitize_filename(name)
+        assert len((result + " (99)" + PART_SUFFIX).encode()) <= 255
+        (tmp_path / (result + PART_SUFFIX)).write_bytes(b"")
+        assert result.endswith(".zip") == name.endswith(".zip")
+
+    @pytest.mark.parametrize("name", ["nul.txt", "CON", "com1.tar.gz", "aux.", "LPT9 .txt"])
+    def test_names_of_windows_devices_get_a_prefix(self, name):
+        """Up to Windows 10 these open a device in any folder, and the bytes are lost."""
+        assert sanitize_filename(name).startswith("_")
+        assert sanitize_filename("console.txt") == "console.txt"
 
     def test_truncates_long_names(self):
         long_name = "a" * 300 + ".txt"

@@ -8,6 +8,7 @@ import threading
 import time
 import logging
 import socket
+import zlib
 import http.cookiejar
 from urllib.parse import urlparse
 import yarl
@@ -45,6 +46,9 @@ _HARMLESS_HEADERS = {"user-agent", "accept", "accept-language", "referer"}
 ENGINE_HEADERS = frozenset((
     "accept-encoding", "connection", "content-length", "host", "if-match", "if-modified-since",
     "if-none-match", "if-range", "if-unmodified-since", "range", "transfer-encoding"))
+
+# Files that are packed themselves. Servers often label them with a Content-Encoding too.
+_PACKED_FILES = (".gz", ".tgz", ".taz", ".svgz")
 
 _MAX_WAIT = 120  # seconds. A server may ask for more with Retry-After, but not get it
 
@@ -288,12 +292,29 @@ class SwarmEngine:
             self.file_size = resp.content_length or 0
         self.etag = resp.headers.get("ETag")
         self.last_modified = resp.headers.get("Last-Modified")
+        if not (self.etag or self.last_modified):
+            self.supports_range = False  # parts of two versions would look alike, one reply is always whole
         disposition = resp.headers.get("Content-Disposition")
         self.filename = (sanitize_filename(self._forced_filename) if self._forced_filename
                          else extract_filename(self.url, disposition))
         self._expect_attachment = "attachment" in (disposition or "").lower()
         self.content_type = "" if resp.status == 416 else resp.headers.get("Content-Type", "")
         self._refuse_web_page(self.filename)
+        if self._packing(resp):  # size and ranges are those of the packed bytes
+            self.file_size, self.supports_range = 0, False
+
+    def _packing(self, resp):
+        """True when this reply has to be unpacked to get the file. We ask for plain bytes,
+        but a few servers pack every reply."""
+        packing = resp.headers.get("Content-Encoding", "").strip().lower()
+        if self.filename.lower().endswith(_PACKED_FILES):
+            return False
+        if packing in ("gzip", "x-gzip", "deflate"):
+            return True
+        if "," in packing or packing in ("br", "zstd", "compress", "x-compress"):
+            raise PermanentDownloadError(
+                f"The server sent the file packed ({packing}), which FrostFlow cannot unpack.")
+        return False  # some servers write a character set or other nonsense here
 
     def _refuse_web_page(self, filename):
         """Stop when a sign-in or error page arrives in place of a binary file."""
@@ -783,6 +804,8 @@ class SwarmEngine:
                 raise RemoteChanged("The file on the server changed, or it stopped accepting ranges.")
             if resp.status != 206:
                 raise DownloadError(f"HTTP {resp.status} for chunk {worker.index}")
+            if self._packing(resp):
+                raise RemoteChanged("The server packed only this part of the file.")
             got_start, got_total = _parse_content_range(resp)
             if got_start != start or got_total not in (None, self.file_size):
                 raise RemoteChanged("The server sent a different part of the file than asked.")
@@ -857,6 +880,7 @@ class SwarmEngine:
         max_retries = self.cfg.get("max_retries", 5)
         base_delay = self.cfg.get("retry_base_delay", 1.0)
         headers = self._build_headers()
+        named_size = self.file_size  # what the probe said
 
         for attempt in range(max_retries + 1):
             self._downloaded_bytes = 0
@@ -886,14 +910,15 @@ class SwarmEngine:
                         raise DownloadError(f"HTTP {resp.status}: the server sent no file")
                     self.content_type = resp.headers.get("Content-Type", "")
                     self._refuse_web_page(self.filename)
-                    self.file_size = resp.content_length or 0  # this reply's own size
+                    unpacker = _Unpacker() if self._packing(resp) else None
+                    self.file_size = 0 if unpacker else resp.content_length or 0  # this reply's own size
 
                     with open(self._part_path, "wb") as f:
                         async for chunk in resp.content.iter_chunked(524288):
                             if self.bandwidth_limiter.rate_limit > 0:
                                 await self.bandwidth_limiter.acquire(len(chunk))
                             try:
-                                f.write(chunk)
+                                f.writelines(unpacker.feed(chunk) if unpacker else (chunk,))
                                 f.flush()
                             except OSError as e:
                                 raise DiskWriteError(f"Could not write to disk: {e}") from e
@@ -901,13 +926,19 @@ class SwarmEngine:
                             self.global_speed.record(len(chunk))
 
                             self._report()
+                        # aiohttp raises if the body is shorter than Content-Length, or a chunk is missing
+                        if unpacker:
+                            f.write(unpacker.end())
+                        elif (named_size and resp.content_length is None
+                                and "chunked" not in resp.headers.get("Transfer-Encoding", "").lower()
+                                and self._downloaded_bytes != named_size):
+                            raise aiohttp.ClientPayloadError("the connection ended early")
                         await asyncio.get_running_loop().run_in_executor(None, os.fsync, f.fileno())
-                # aiohttp raises if the body is shorter than Content-Length
                 return
 
             except PermanentDownloadError:
                 raise
-            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError, zlib.error) as e:
                 if attempt >= max_retries:
                     raise DownloadError(f"Streamed download failed after {max_retries} retries: {e}") from e
                 delay = base_delay * (2 ** attempt)
@@ -1118,6 +1149,28 @@ class DiskWriteError(PermanentDownloadError):
 
 class WebPageError(PermanentDownloadError):
     """A web page arrived in place of a binary file."""
+
+
+class _Unpacker:
+    """Unpacks a gzip or deflate reply piece by piece."""
+
+    def __init__(self):
+        self._part = zlib.decompressobj(47)  # 47: gzip or zlib, whichever comes
+        self._fed = False
+
+    def feed(self, data):
+        self._fed = True
+        while data:
+            if self._part.eof:  # gzip allows several parts, one after the other
+                self._part = zlib.decompressobj(47)
+            yield self._part.decompress(data, 1 << 20)  # 1 MB at once: a small reply can unpack to gigabytes
+            data = self._part.unused_data or self._part.unconsumed_tail
+
+    def end(self):
+        rest = self._part.flush()
+        if self._fed and not self._part.eof:
+            raise zlib.error("the packed reply ended early")
+        return rest
 
 
 def _parse_content_range(resp):

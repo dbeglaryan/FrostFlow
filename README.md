@@ -78,7 +78,7 @@ The window works without the internet for everything of its own: fonts, icons an
 - Scheduled downloads start only while FrostFlow is open. If it was closed, they are listed as missed.
 - Logins, headers and proxies of a download are never saved. After a restart, add such a link again.
 - FrostFlow does not read the cookies of your browser unless you turn that on in Settings.
-- A few servers compress every file they send, even when asked not to. Such a file is saved as the server sent it, so it may have to be unpacked first.
+- A few servers name neither a version nor a date for a file. FrostFlow then uses one connection, because parts of an old and a new version would look alike. Such a download starts over after a pause.
 - SOCKS5 proxies work for video sites only.
 
 Download only what you are allowed to. The rules of a site and the rights of authors still apply.

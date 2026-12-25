@@ -2,11 +2,14 @@
 
 import asyncio
 import errno
+import gzip
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 
 import pytest
@@ -178,6 +181,70 @@ async def test_precompressed_copy_does_not_shorten_the_file(box):
         assert_intact(await run(server.base + "/table.csv", box), server)
 
 
+TEXT = b"One line of a file that packs well.\n" * 60_000
+
+
+@pytest.mark.parametrize("ranges, chunked", [(True, False), (False, False), (False, True)])
+async def test_reply_that_was_packed_anyway_is_unpacked(box, ranges, chunked):
+    """Some servers pack every reply, although we ask them not to. The user wants the file itself."""
+    packed = gzip.compress(TEXT[:1_000_000]) + gzip.compress(TEXT[1_000_000:])  # two parts, as gzip allows
+    with one_file(packed, ranges=ranges, chunked=chunked, headers={"Content-Encoding": "gzip"}) as server:
+        engine = await run(server.base + "/notes.txt", box)
+        assert (box / "notes.txt").read_bytes() == TEXT
+        assert engine.file_size == len(TEXT) and files(box) == ["notes.txt"]
+
+
+async def test_packed_reply_that_ends_early_is_an_error(box):
+    with one_file(gzip.compress(TEXT)[:-500], ranges=False, headers={"Content-Encoding": "gzip"}) as server:
+        with pytest.raises(DownloadError):
+            await run(server.base + "/notes.txt", box)
+    assert files(box) == []
+
+
+async def test_packed_file_keeps_its_bytes(box):
+    """x.tar.gz is often labelled as packed. It is what the user asked for."""
+    with one_file(gzip.compress(TEXT), headers={"Content-Encoding": "gzip"}) as server:
+        assert_intact(await run(server.base + "/x.tar.gz", box), server)
+
+
+@pytest.mark.parametrize("encoding, works", [("identity", True), ("utf-8", True), ("br", False), ("gzip, br", False)])
+async def test_packing_we_cannot_undo_is_an_error(box, encoding, works):
+    with one_file(random_bytes(MB), headers={"Content-Encoding": encoding}) as server:
+        if works:
+            return assert_intact(await run(server.base + "/a.bin", box), server)
+        with pytest.raises(DownloadError, match="packed"):
+            await run(server.base + "/a.bin", box)
+    assert files(box) == []
+
+
+async def test_reply_without_a_length_must_have_the_size_the_server_named_before(box):
+    """An HTTP/1.0 reply just ends. A cut connection looks the same as the end of the file."""
+    body = random_bytes(100_000)
+    head = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n"
+    data_replies = 0
+
+    def serve(listener):
+        nonlocal data_replies
+        while True:
+            try:
+                client, _ = listener.accept()
+            except OSError:
+                return
+            with client:
+                asked = client.recv(65536)
+                if b"bytes=0-0" in asked:
+                    client.sendall(head + b"Content-Length: 100000\r\n\r\n" + body)
+                elif asked:
+                    data_replies += 1
+                    client.sendall(head + b"\r\n" + (body[:40_000] if data_replies == 1 else body))
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        threading.Thread(target=serve, args=(listener,), daemon=True).start()
+        engine = await run(f"http://127.0.0.1:{listener.getsockname()[1]}/old.bin", box)
+    assert (box / "old.bin").read_bytes() == body
+    assert engine.status == "completed" and data_replies == 2
+
+
 async def test_unknown_total_is_streamed(box):
     with one_file(random_bytes(300000)) as server:
         server.unknown_total = True
@@ -216,7 +283,7 @@ async def test_changed_between_pause_and_resume(box, etag, modified, new_size):
         if not modified:
             server.last_modified = None
         url = server.base + "/latest.zip"
-        assert (await run_until(url, box, 0.9)).status == "paused"
+        assert (await run_until(url, box, 0.6)).status == "paused"
         server.body = random_bytes(new_size, 2)
         server.etag, server.last_modified, server.rate = etag, modified, 0
         assert_intact(await run(url, box), server)
@@ -242,6 +309,19 @@ async def test_changed_during_download(box):
         server.on_get = swap
         server.rate = 8 * MB
         assert_intact(await run(server.base + "/live.bin", box), server)
+
+
+async def test_changed_during_download_when_the_server_cannot_tell(box):
+    """No ETag and no date: parts of two versions could not be told apart, so use one reply."""
+    old, new = random_bytes(8 * MB, 1), random_bytes(8 * MB, 2)
+    with one_file(old, etag=None, last_modified=None, rate=8 * MB) as server:
+        def swap(s):
+            if len(s.data_gets) >= 3:
+                s.body = new
+        server.on_get = swap
+        engine = await run(server.base + "/live.bin", box)
+        with open(engine.filepath, "rb") as f:
+            assert f.read() in (old, new)
 
 
 async def test_wrong_content_range(box):

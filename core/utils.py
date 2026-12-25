@@ -69,15 +69,26 @@ def json_ld_types(value):
     return [v.rsplit("/", 1)[-1].lower() for v in values if isinstance(v, str)]
 
 
+# Bytes. A name may have 255, and " (12)" and the ending for unfinished files must still fit
+_LONGEST_NAME = 200
+# Up to Windows 10, "nul.txt" is the device NUL in every folder
+_WINDOWS_DEVICE = re.compile(r"(con|prn|aux|nul|com\d|lpt\d) *(\.|$)", re.I)
+
+
 def sanitize_filename(name):
     name = unquote(name)
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
     name = name.strip(". ")
     if not name:
         name = f"frostflow_{int(time.time())}"
-    if len(name) > 200:
+    if _WINDOWS_DEVICE.match(name):
+        name = "_" + name
+    if len(name.encode("utf-8", "replace")) > _LONGEST_NAME:
         base, ext = os.path.splitext(name)
-        name = base[:200 - len(ext)] + ext
+        if len(ext.encode("utf-8", "replace")) > 20:  # a dot in a long title, not a file type
+            base, ext = name, ""
+        room = _LONGEST_NAME - len(ext.encode("utf-8", "replace"))
+        name = base.encode("utf-8", "replace")[:room].decode("utf-8", "ignore").rstrip(". ") + ext
     return name
 
 
