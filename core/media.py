@@ -200,7 +200,7 @@ def ytdlp_run(ydl_opts, url):
             ydl.download([url])
         return
     except Exception as e:
-        # Cookie DB locked/unreadable — retry once without cookies.
+        # Cookie DB locked/unreadable, retry once without cookies.
         if "cookie" in str(e).lower() and "cookiesfrombrowser" in ydl_opts:
             log.warning(f"Cookie error during download, retrying without cookies: {e}")
             no_cookie = dict(ydl_opts)
