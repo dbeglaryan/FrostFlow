@@ -60,7 +60,7 @@ Paste a link and choose the quality, only the sound, or the transcript. From a p
 
 ### Find files on a page
 
-Give FrostFlow the address of a page. It lists the pictures, videos, sound and documents it finds there, and you tick what you want. It can also follow the links of a site, up to 500 pages, and it obeys `robots.txt`.
+Give FrostFlow the address of a page. It lists the pictures, videos, sound and documents it finds there, and you tick what you want. It can also follow the links of a site, in the window up to 500 pages, and it obeys `robots.txt`.
 
 <p align="center">
   <picture>
@@ -87,11 +87,11 @@ The window follows the look of your computer and fits beside your other work. It
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="docs/images/narrow-downloads-light.png">
-    <img src="docs/images/narrow-downloads-dark.png" width="300" alt="The list of downloads in a narrow window">
+    <img src="docs/images/narrow-downloads-dark.png" width="400" alt="The list of downloads in a narrow window">
   </picture>&nbsp;
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="docs/images/narrow-history-light.png">
-    <img src="docs/images/narrow-history-dark.png" width="300" alt="The history in a narrow window, with sizes, speeds and times">
+    <img src="docs/images/narrow-history-dark.png" width="400" alt="The history in a narrow window, with sizes, speeds and times">
   </picture>
 </p>
 
@@ -131,7 +131,7 @@ The window works without the internet for everything of its own: fonts, icons an
 | System | What to do |
 |---|---|
 | **Windows** | Take `FrostFlow-<version>-windows.zip` from the [latest release](https://github.com/dbeglaryan/FrostFlow/releases/latest), unpack it, and start `FrostFlow.exe` in the folder `FrostFlow`. No Python needed |
-| **Windows, macOS, Linux** with Python 3.11 or newer | Take `frostflow-<version>-py3-none-any.whl` from the [latest release](https://github.com/dbeglaryan/FrostFlow/releases/latest) and run `pipx install` with the path of that file |
+| **Windows, macOS, Linux** with Python 3.11 or newer | Take `frostflow-<version>-py3-none-any.whl` from the [latest release](https://github.com/dbeglaryan/FrostFlow/releases/latest) and run `pipx install frostflow-<version>-py3-none-any.whl` beside it. `frostflow-gui` opens the window |
 
 **The Windows program is not signed**, so Windows may warn you. Choose **More info**, then **Run anyway**. The window needs Chrome or Edge, which Windows already has. On other systems it opens in Chrome, Chromium or Edge, and otherwise in your standard browser.
 

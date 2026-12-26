@@ -32,10 +32,10 @@ RUNNING = [
     job("r3", "map-tiles-northern-coast.zip", "running", "https://data.example.net/", int(11.2 * GB), 690 * MB, int(4.5 * MB), 2340),
     job("r2", "Coastal flight, 4K [a1b2c3].mp4", "running", "https://video.example.com/", int(1.9 * GB), 812 * MB, int(13.2 * MB), 84,
         can_pause=False),
-    job("r1", "fieldnotes-linux-24.10-amd64.iso", "running", "https://mirror.example.org/", int(5.7 * GB), int(3.4 * GB), int(24.1 * MB), 96),
+    job("r1", "fieldnotes-linux-24.10.iso", "running", "https://mirror.example.org/", int(5.7 * GB), int(3.4 * GB), int(24.1 * MB), 96),
 ]
 ENDED = [
-    job("e3", "podcast-episode-118.mp3", "completed", size=74 * MB, ended_at=NOW - 5400),
+    job("e3", "podcast-118.mp3", "completed", size=74 * MB, ended_at=NOW - 5400),
     job("e2", "typeface-specimen.pdf", "completed", size=int(18.4 * MB), ended_at=NOW - 1500),
     job("e1", "lecture-07-optics.mkv", "paused", size=int(1.1 * GB), done=640 * MB),
 ]
@@ -77,8 +77,8 @@ HISTORY = [{"filename": name, "url": f"https://{site}/{name}", "file_size": int(
            for name, site, size, speed, ago in [
                ("harbour-timelapse.mp4", "files.example.org", 412 * MB, 21.7, 720),
                ("typeface-specimen.pdf", "files.example.org", 18.4 * MB, 9.8, 1500),
-               ("podcast-episode-118.mp3", "files.example.org", 74 * MB, 12.4, 5400),
-               ("fieldnotes-linux-24.04-amd64.iso", "mirror.example.org", 5.6 * GB, 38.2, DAY),
+               ("podcast-118.mp3", "files.example.org", 74 * MB, 12.4, 5400),
+               ("fieldnotes-24.04.iso", "mirror.example.org", 5.6 * GB, 38.2, DAY),
                ("map-tiles-islands.zip", "data.example.net", 2.3 * GB, 17.5, 3 * DAY),
                ("orchestra-rehearsal.flac", "files.example.org", 236 * MB, 14.1, 6 * DAY)]]
 STATS = {"total_downloads": 148, "total_bytes": int(212 * GB), "avg_speed": int(19.4 * MB), "peak_speed": int(61.3 * MB),
@@ -158,6 +158,7 @@ def schedule(page):
     show(page, "schedule")
     page.evaluate("items => load_scheduled_downloads(items)", SCHEDULE)
     page.fill("#schedUrl", "https://files.example.org/lecture-08-lenses.mkv")
+    page.fill("#schedTime", "23:00")
 
 
 def history(page):
@@ -171,14 +172,14 @@ def narrow(page):
 
 # Name of the picture, width and height of the window, and what to do in it
 PICTURES = {
-    "downloads": (1120, 768, downloads),
+    "downloads": (990, 768, downloads),
     "whole-files": (1040, 700, trust),
     "video": (480, 640, video),
     "playlist": (480, 640, playlist),
     "find-files": (880, 760, find),
-    "schedule": (880, 660, schedule),
-    "narrow-history": (390, 640, history),
-    "narrow-downloads": (390, 640, narrow),
+    "schedule": (760, 592, schedule),
+    "narrow-history": (390, 656, history),
+    "narrow-downloads": (390, 656, narrow),
 }
 
 
@@ -233,7 +234,7 @@ def main(names):
                 if part:  # and the 14 pixels around it, where nothing else stands
                     box = part.bounding_box()
                     clip = {"x": box["x"] - 14, "y": box["y"] - 14, "width": box["width"] + 28, "height": box["height"] + 28}
-                save(page.screenshot(clip=clip), OUT / f"{name}-{theme}.png", theme, exact=name in ("video", "playlist"))
+                save(page.screenshot(clip=clip), OUT / f"{name}-{theme}.png", theme, exact=name in ("video", "playlist", "find-files"))
                 context.close()
         browser.close()
 
