@@ -12,6 +12,8 @@ from pathlib import Path
 import aiohttp
 import pytest
 
+from tests.conftest import import_main
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -54,6 +56,16 @@ async def call(port, function, args, headers):
                         return data
         except (aiohttp.ClientError, asyncio.TimeoutError):
             return None
+
+
+def test_the_start_does_not_wait_for_the_name_of_the_computer(monkeypatch):
+    """That lookup can take half a minute on a Mac."""
+    import_main()
+    from gevent import pywsgi
+    monkeypatch.setattr(pywsgi.socket, "getfqdn", lambda *a: pytest.fail("the name of the computer was looked up"))
+    server = pywsgi.WSGIServer(("127.0.0.1", 0), None)
+    server.update_environ()
+    assert server.environ["SERVER_NAME"] == "127.0.0.1"
 
 
 async def test_the_window_itself_works(window):

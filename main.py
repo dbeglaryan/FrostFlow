@@ -14,6 +14,7 @@ import logging
 import traceback
 import time
 import threading
+from gevent.pywsgi import WSGIServer
 from core import media, window_guard
 from core.config import UI_PREFS, Config
 from core.curl_import import parse_curl
@@ -41,6 +42,8 @@ log = logging.getLogger("frostflow.main")
 # ── Globals ──
 eel.init(os.path.join(os.path.dirname(os.path.abspath(__file__)), "web"))
 window_guard.install()
+# Without a name, the server of Eel looks up the name of the computer before the first page. That can take half a minute on a Mac
+WSGIServer.base_env["SERVER_NAME"] = "127.0.0.1"
 cfg = Config().load()
 
 media.ALLOW_BROWSER_COOKIES = True  # the window may, if the user turned it on in Settings
