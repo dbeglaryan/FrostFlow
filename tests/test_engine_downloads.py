@@ -68,10 +68,10 @@ async def test_awkward_but_correct_servers(faults, settings, options):
 
 async def test_bandwidth_limit_slows_one_connection(faults, settings):
     settings(bandwidth_limit=MB, max_connections_per_download=1)
-    faults.add("/a.bin", random_bytes(MB))
+    faults.add("/a.bin", random_bytes(2 * MB))
     started = time.time()
     await fetch(faults.url("/a.bin"))
-    assert time.time() - started > 0.7
+    assert time.time() - started > 1  # less than 2 s, because the first bytes are not held back
 
 
 # ── Retries ──
