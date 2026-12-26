@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.1.0 (not released yet)
+## 3.1.0 (2026-12-25)
 
 Files are never silently damaged, buttons say only what is true, and the window has a new look.
 
