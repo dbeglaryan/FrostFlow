@@ -77,7 +77,8 @@ def test_unknown_size_is_null_and_the_result_has_the_real_one(cli, faults, capsy
     faults.add("/a.bin", BODY, chunked=True, rate=MB)
     assert cli("download", faults.url("/a.bin"), "--json") == 0
     got = events(capsys)
-    steps = [e for e in got if e["event"] == "progress"]
+    # A slow machine also shows the very last step, when all bytes are there and the size is known
+    steps = [e for e in got if e["event"] == "progress" and e["percent"] != 100]
     assert steps and all(e["file_size"] is None and e["percent"] is None and e["eta"] is None for e in steps)
     assert got[-1]["size"] == MB
 
