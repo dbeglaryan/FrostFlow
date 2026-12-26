@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -60,6 +61,13 @@ def test_cancel_is_not_completion(home, faults):
     assert seen == ["queued", "running", "cancelled"]
     assert files(home.dest) == [] and hooks == []
     assert s.state.get_download_sync(job.id) is None and s.state.load_jobs() == []
+
+
+def test_the_engine_uses_no_wait_for():
+    """In Python 3.11, asyncio.wait_for loses a cancel that comes together with the data it waits for.
+    The download then went on after Cancel. asyncio.timeout does not have this fault."""
+    core = Path(__file__).resolve().parent.parent / "core"
+    assert [p.name for p in core.glob("*.py") if "asyncio.wait_for(" in p.read_text(encoding="utf-8")] == []
 
 
 def test_pause_is_fast_and_resume_fetches_only_the_rest(home, faults):

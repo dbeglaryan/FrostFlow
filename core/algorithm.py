@@ -215,7 +215,8 @@ class WriteAheadBuffer:
             while not self._done or self._pending:
                 if not self._done and self._held < self.BATCH_BYTES:
                     try:
-                        await asyncio.wait_for(self._wake.wait(), timeout=self._flush_interval)
+                        async with asyncio.timeout(self._flush_interval):
+                            await self._wake.wait()
                     except asyncio.TimeoutError:
                         pass
                 self._wake.clear()

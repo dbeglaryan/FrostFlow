@@ -688,7 +688,8 @@ class SwarmEngine:
     async def _save_loop(self, stop):
         while not stop.is_set():
             try:
-                await asyncio.wait_for(stop.wait(), timeout=2.0)
+                async with asyncio.timeout(2):
+                    await stop.wait()
             except asyncio.TimeoutError:
                 await self._save_progress()
 
@@ -823,10 +824,9 @@ class SwarmEngine:
             while worker.remaining > 0:
                 t0 = time.time()
                 try:
-                    chunk = await asyncio.wait_for(
-                        resp.content.read(min(shaper.current_size, worker.remaining)),
-                        timeout=stall_timeout
-                    )
+                    # Not wait_for: in Python 3.11 it can lose a cancel that comes together with data
+                    async with asyncio.timeout(stall_timeout):
+                        chunk = await resp.content.read(min(shaper.current_size, worker.remaining))
                 except asyncio.TimeoutError:
                     raise DownloadError(
                         f"Chunk {worker.index} stalled, no data for {stall_timeout}s"
