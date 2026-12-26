@@ -29,7 +29,7 @@ venv/
 Thumbs.db
 desktop.ini
 
-# Frostflow application data
+# FrostFlow application data
 .frostflow/
 config.json
 cookies.txt

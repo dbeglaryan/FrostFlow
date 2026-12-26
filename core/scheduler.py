@@ -1,4 +1,4 @@
-"""Download scheduler for Frostflow.
+"""Download scheduler for FrostFlow.
 
 Supports one-time and recurring scheduled downloads with persistent JSON
 storage and a background check thread. Uses the singleton pattern consistent
@@ -8,11 +8,12 @@ with StateManager and Config.
 import os
 import json
 import uuid
-import time
 import threading
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
+
+from .utils import try_lock_file
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +21,24 @@ SCHEDULE_DIR = os.path.join(os.path.expanduser("~"), ".frostflow")
 SCHEDULE_PATH = os.path.join(SCHEDULE_DIR, "schedule.json")
 
 # How often the background thread checks for due downloads (seconds)
-CHECK_INTERVAL = 30
+CHECK_INTERVAL = 5
+
+# An entry this late when the app starts is reported as missed, not run
+MISSED_AFTER = timedelta(minutes=5)
+
+
+def parse_time(text: str) -> datetime:
+    """Read an ISO time as aware UTC.
+
+    The page sends UTC ending in Z, which Python 3.10 cannot parse. Entries saved
+    by older versions have no offset and mean local time.
+    """
+    dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return dt.astimezone(timezone.utc)  # a naive value is taken as local time
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class DownloadScheduler:
@@ -54,7 +72,8 @@ class DownloadScheduler:
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         self._download_callback: Optional[Callable] = None
-        self._file_lock = threading.Lock()
+        self._lease = None  # held by the one process that runs the timer
+        self._data_lock = threading.RLock()  # page calls and the timer thread share the list
         self._load()
         self._initialized = True
 
@@ -69,17 +88,22 @@ class DownloadScheduler:
             with open(SCHEDULE_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
             self._schedules = data if isinstance(data, list) else []
-        except (json.JSONDecodeError, OSError) as exc:
+        except (ValueError, OSError) as exc:  # bad JSON or bad UTF-8
             logger.warning("Could not load schedule file: %s", exc)
             self._schedules = []
+            try:  # keep the bad file, the next save would erase it
+                os.replace(SCHEDULE_PATH, SCHEDULE_PATH + ".bad")
+            except OSError:
+                pass
 
     def _save(self):
         """Persist schedule list to JSON."""
-        with self._file_lock:
+        with self._data_lock:
             os.makedirs(SCHEDULE_DIR, exist_ok=True)
             try:
-                with open(SCHEDULE_PATH, "w", encoding="utf-8") as f:
+                with open(SCHEDULE_PATH + ".tmp", "w", encoding="utf-8") as f:
                     json.dump(self._schedules, f, indent=2, default=str)
+                os.replace(SCHEDULE_PATH + ".tmp", SCHEDULE_PATH)
             except OSError as exc:
                 logger.error("Could not save schedule file: %s", exc)
 
@@ -123,15 +147,16 @@ class DownloadScheduler:
             "priority": priority,
             "recurrence": recurrence,
             "bandwidth_threshold": bandwidth_threshold,
-            "status": "pending",       # pending | running | completed | cancelled
+            "status": "pending",       # pending | missed | running | completed | cancelled
             "created_at": datetime.now().isoformat(),
             "last_run_at": None,
             "run_count": 0,
         }
 
-        self._schedules.append(entry)
-        self._schedules.sort(key=lambda e: e.get("priority", 0), reverse=True)
-        self._save()
+        with self._data_lock:
+            self._schedules.append(entry)
+            self._schedules.sort(key=lambda e: e.get("priority", 0), reverse=True)
+            self._save()
         logger.info("Scheduled download %s for %s: %s", schedule_id, scheduled_time, url)
         return schedule_id
 
@@ -140,8 +165,8 @@ class DownloadScheduler:
 
         Returns True if found and cancelled, False otherwise.
         """
-        for entry in self._schedules:
-            if entry["id"] == schedule_id and entry["status"] == "pending":
+        for entry in self.get_scheduled():
+            if entry["id"] == schedule_id and entry["status"] in ("pending", "missed"):
                 entry["status"] = "cancelled"
                 self._save()
                 logger.info("Cancelled scheduled download %s", schedule_id)
@@ -159,7 +184,20 @@ class DownloadScheduler:
 
     def get_scheduled(self) -> list:
         """Return all scheduled downloads (all statuses)."""
-        return list(self._schedules)
+        with self._data_lock:
+            return list(self._schedules)
+
+    def get_open(self) -> list:
+        """Entries the user still has to know about: waiting or missed."""
+        return [e for e in self.get_scheduled() if e["status"] in ("pending", "missed")]
+
+    def run_now(self, schedule_id: str) -> bool:
+        """Start a waiting or missed entry at once."""
+        for entry in self.get_open():
+            if entry["id"] == schedule_id and self._download_callback:
+                self._execute_entry(entry, self._download_callback)
+                return True
+        return False
 
     def get_pending(self) -> list:
         """Return only pending (not yet run / not cancelled) schedules."""
@@ -170,7 +208,6 @@ class DownloadScheduler:
 
         Idle-type schedules are excluded (they are handled separately).
         """
-        now = datetime.now()
         candidates = []
         for entry in self._schedules:
             if entry["status"] != "pending":
@@ -178,9 +215,8 @@ class DownloadScheduler:
             if entry["scheduled_time"] == "idle":
                 continue
             try:
-                dt = datetime.fromisoformat(entry["scheduled_time"])
-                candidates.append((dt, entry))
-            except (ValueError, TypeError):
+                candidates.append((parse_time(entry["scheduled_time"]), entry))
+            except (ValueError, TypeError, OverflowError, OSError):
                 continue
 
         if not candidates:
@@ -201,18 +237,18 @@ class DownloadScheduler:
         if cb is None:
             return
 
-        now = datetime.now()
+        now = utc_now()
         due_entries = []
 
-        for entry in self._schedules:
+        for entry in self.get_scheduled():
             if entry["status"] != "pending":
                 continue
             if entry["scheduled_time"] == "idle":
                 # Idle downloads handled separately via check_idle()
                 continue
             try:
-                dt = datetime.fromisoformat(entry["scheduled_time"])
-            except (ValueError, TypeError):
+                dt = parse_time(entry["scheduled_time"])
+            except (ValueError, TypeError, OverflowError, OSError):
                 continue
 
             if dt <= now:
@@ -255,15 +291,23 @@ class DownloadScheduler:
         """
         if self._thread and self._thread.is_alive():
             logger.warning("Scheduler is already running")
-            return
+            return True
+        os.makedirs(SCHEDULE_DIR, exist_ok=True)
+        self._lease = try_lock_file(SCHEDULE_PATH + ".lock")
+        if self._lease is None:
+            logger.debug("Another FrostFlow window runs the schedule")
+            return False
+        self._load()  # the last holder may have changed the file
 
         self._download_callback = download_callback
+        self._mark_missed()
         self._stop_event.clear()
         self._thread = threading.Thread(
             target=self._run_loop, daemon=True, name="DownloadScheduler"
         )
         self._thread.start()
         logger.info("Download scheduler started (check every %ds)", CHECK_INTERVAL)
+        return True
 
     def stop(self):
         """Stop the background scheduler thread."""
@@ -271,6 +315,9 @@ class DownloadScheduler:
         if self._thread:
             self._thread.join(timeout=CHECK_INTERVAL + 5)
             self._thread = None
+        if self._lease:
+            self._lease.close()
+            self._lease = None
         logger.info("Download scheduler stopped")
 
     @property
@@ -288,10 +335,34 @@ class DownloadScheduler:
 
     # ───────────────────── Internal helpers ─────────────────
 
+    def _mark_missed(self):
+        """Settle entries whose time passed while the app was closed.
+
+        Without this, the first start after an update would download every old
+        entry at once. One-time entries wait for the user, recurring ones move on.
+        """
+        now = utc_now()
+        with self._data_lock:
+            for entry in self._schedules:
+                if entry["status"] not in ("pending", "running") or entry["scheduled_time"] == "idle":
+                    continue
+                try:
+                    late = now - parse_time(entry["scheduled_time"]) > MISSED_AFTER
+                except (ValueError, TypeError, OverflowError, OSError):
+                    late = True
+                if entry["status"] == "running" or late:
+                    entry["status"] = "missed"
+                    if entry.get("recurrence"):
+                        self._reschedule(entry, entry["recurrence"])
+            self._save()
+
     def _execute_entry(self, entry: dict, callback: Callable):
         """Run a single scheduled download and update its status."""
-        entry["status"] = "running"
-        self._save()
+        with self._data_lock:
+            if entry["status"] not in ("pending", "missed"):
+                return  # already started by the other caller
+            entry["status"] = "running"
+            self._save()
 
         url = entry["url"]
         dest = entry.get("dest_folder")
@@ -306,7 +377,7 @@ class DownloadScheduler:
             entry["run_count"] = entry.get("run_count", 0) + 1
         except Exception as exc:
             logger.error("Scheduled download %s failed: %s", entry["id"], exc)
-            entry["status"] = "pending"  # allow retry
+            entry["status"] = "missed"  # shown to the user, not retried in a loop
 
         # Handle recurrence
         recurrence = entry.get("recurrence")
@@ -318,8 +389,9 @@ class DownloadScheduler:
     def _reschedule(self, entry: dict, recurrence: str):
         """Set the next scheduled_time based on recurrence pattern."""
         try:
-            current_dt = datetime.fromisoformat(entry["scheduled_time"])
-        except (ValueError, TypeError):
+            # Step in local time, so "daily at 03:00" stays 03:00 when clocks change
+            current_dt = parse_time(entry["scheduled_time"]).astimezone().replace(tzinfo=None)
+        except (ValueError, TypeError, OverflowError, OSError):
             current_dt = datetime.now()
 
         deltas = {
@@ -339,6 +411,6 @@ class DownloadScheduler:
         while next_dt <= now:
             next_dt += delta
 
-        entry["scheduled_time"] = next_dt.isoformat()
+        entry["scheduled_time"] = next_dt.astimezone(timezone.utc).isoformat()
         entry["status"] = "pending"
         logger.info("Rescheduled %s for %s (%s)", entry["id"], next_dt.isoformat(), recurrence)

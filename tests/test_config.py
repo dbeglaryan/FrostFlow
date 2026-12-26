@@ -5,7 +5,8 @@ import json
 import pytest
 from unittest.mock import patch
 
-from core.config import Config, DEFAULT_CONFIG, CONFIG_PATH
+from core import config
+from core.config import WINDOW_SETTINGS, Config, expand_path
 
 
 class TestConfigDefaults:
@@ -110,3 +111,67 @@ class TestConfigGetSet:
             # Don't call load() explicitly — get() should auto-load
             result = cfg.get("max_retries")
             assert result == 5
+
+
+class TestPaths:
+    def test_home_folder_is_expanded_and_nothing_else(self, tmp_path):
+        home = os.path.expanduser("~")
+        cfg = Config().load()
+        cfg.set("download_dir", "~/Videos")
+        assert cfg.get("download_dir") == os.path.join(home, "Videos")
+        assert expand_path("~backup") == os.path.abspath("~backup")
+        assert expand_path("") == "" and expand_path(None) is None
+
+    def test_home_folder_in_the_file_is_expanded_but_a_relative_path_is_not_pinned(self):
+        with open(config.CONFIG_PATH, "w") as f:
+            f.write('{"download_dir": "dl", "cookie_file": "~/c.txt"}')
+        cfg = Config().load()
+        cfg.save()
+        with open(config.CONFIG_PATH) as f:
+            saved = json.load(f)
+        assert saved["download_dir"] == "dl"
+        assert saved["cookie_file"] == os.path.join(os.path.expanduser("~"), "c.txt")
+
+
+def test_browser_cookies_stay_off_even_if_an_old_version_saved_them_as_on():
+    with open(config.CONFIG_PATH, "w") as f:
+        f.write('{"use_browser_cookies": true}')
+    cfg = Config().load()
+    assert cfg.get("read_browser_cookies") is False and cfg.get("use_browser_cookies") is None
+
+
+# ── What the window may save ──
+
+GOOD = {
+    "download_dir": os.path.abspath("Files"), "max_connections_per_download": 16, "max_concurrent_downloads": 3,
+    "bandwidth_limit": 0, "auto_categorize": False, "checksum_verify": True, "auto_retry": True,
+    "compress_quality": "high", "cookie_file": "", "read_browser_cookies": True,
+    "webhook_url": "https://hooks.example/x", "ffmpeg_path": "",
+}
+
+
+def test_everything_the_form_sends_is_accepted():
+    cfg = Config().load()
+    assert set(GOOD) == set(WINDOW_SETTINGS)
+    assert cfg.save_from_window(GOOD) == []
+    assert Config().load().get("max_connections_per_download") == 16
+
+
+@pytest.mark.parametrize("key,value", [
+    ("post_download_hooks", []), ("made_up", 1), ("max_connections_per_download", "16"),
+    ("max_connections_per_download", True), ("max_connections_per_download", 0),
+    ("auto_retry", "yes"), ("webhook_url", "file:///x"), ("download_dir", " "), ("download_dir", "Files"),
+    ("ffmpeg_path", "relative"), ("ffmpeg_path", r"\\server.invalid\share"),
+])
+def test_one_bad_value_saves_nothing(key, value):
+    cfg = Config().load()
+    cfg.set("post_download_hooks", [{"pattern": "*", "command": "mine"}])
+    before = dict(cfg._data)
+    assert cfg.save_from_window({**GOOD, key: value}) == [key]
+    assert cfg._data == before and not os.path.exists(config.CONFIG_PATH)
+
+
+def test_an_unchanged_old_value_does_not_block_saving():
+    cfg = Config().load()
+    cfg.set("max_connections_per_download", 128)
+    assert cfg.save_from_window({**GOOD, "max_connections_per_download": 128}) == []

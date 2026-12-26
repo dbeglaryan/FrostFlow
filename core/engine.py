@@ -2,9 +2,13 @@ import asyncio
 import aiohttp
 import ssl
 import os
+import re
+import shutil
+import threading
 import time
 import logging
 import socket
+import zlib
 import http.cookiejar
 from urllib.parse import urlparse
 import yarl
@@ -12,7 +16,9 @@ from .algorithm import (AIMDShaper, SpeedTracker, BandwidthLimiter,
                         ConnectionScaler, WriteAheadBuffer)
 from .config import Config
 from .state_manager import StateManager
-from .utils import extract_filename, format_speed, format_size, format_eta, generate_download_id
+from .utils import (PART_SUFFIX, compute_file_hash, extract_filename, format_speed, format_size,
+                    format_eta, generate_download_id, host_port, move_no_replace, reserve_part_file,
+                    sanitize_filename, strip_login)
 
 log = logging.getLogger("frostflow.engine")
 
@@ -24,6 +30,31 @@ _PERMANENT_ERRORS = {400, 401, 402, 404, 405, 406, 410, 414, 451}
 _RETRYABLE_ERRORS = {408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526}
 # Auth errors: might succeed with different headers
 _AUTH_ERRORS = {401, 403}
+
+
+# A reply of text/html for one of these is a sign-in or error page, not the file.
+_NEVER_A_WEB_PAGE = frozenset(
+    "zip rar 7z tar gz tgz bz2 xz zst iso img exe msi dmg pkg deb rpm apk appimage jar bin "
+    "mp4 mkv avi mov wmv flv webm m4v mpg mpeg mp3 flac wav aac ogg wma m4a opus "
+    "jpg jpeg png gif bmp webp ico tiff avif pdf doc docx xls xlsx ppt pptx epub".split())
+
+# Headers that say nothing secret, so they may follow a redirect to another site
+_HARMLESS_HEADERS = {"user-agent", "accept", "accept-language", "referer"}
+
+# Headers the engine sets itself. A command copied from a browser often holds some of
+# these, and If-None-Match alone would turn a download into HTTP 304.
+ENGINE_HEADERS = frozenset((
+    "accept-encoding", "connection", "content-length", "host", "if-match", "if-modified-since",
+    "if-none-match", "if-range", "if-unmodified-since", "range", "transfer-encoding"))
+
+# Files that are packed themselves. Servers often label them with a Content-Encoding too.
+_PACKED_FILES = (".gz", ".tgz", ".taz", ".svgz")
+
+_MAX_WAIT = 120  # seconds. A server may ask for more with Retry-After, but not get it
+
+# Downloads running in this process: download_id -> engine. The GUI runs one thread per download.
+_LIVE = {}
+_LIVE_LOCK = threading.Lock()
 
 
 def _is_retryable_status(status):
@@ -38,56 +69,50 @@ def _is_permanent_error(status):
 
 def _parse_retry_after(resp):
     """Extract retry delay from Retry-After or X-RateLimit-Reset headers."""
-    retry_after = resp.headers.get("Retry-After")
-    if retry_after:
+    for name, base in (("Retry-After", 0), ("X-RateLimit-Reset", time.time())):
         try:
-            return float(retry_after)
+            seconds = float(resp.headers.get(name, "")) - base
         except ValueError:
-            pass
-    reset = resp.headers.get("X-RateLimit-Reset")
-    if reset:
-        try:
-            return max(0, float(reset) - time.time())
-        except ValueError:
-            pass
+            continue
+        if seconds == seconds:  # not "nan"
+            return min(max(seconds, 0), _MAX_WAIT)
     return None
 
 
 class ChunkWorker:
-    """Manages downloading a single byte-range chunk with retry and progress."""
+    """One byte range. `end` may move closer while it runs (see _split_chunk)."""
 
     def __init__(self, index, start, end, downloaded=0):
         self.index = index
         self.start = start
         self.end = end
-        self.downloaded = downloaded
-        self.current_offset = start + downloaded
-        self.total_size = end - start + 1
+        self.current_offset = start + downloaded  # next byte to ask the network for
+        self.committed = downloaded  # bytes written to the file; only the write buffer raises it
         self.speed_tracker = SpeedTracker(window_seconds=2.0)
         self.status = "pending"
         self.retries = 0
         self.error = None
-        self._cancel_event = asyncio.Event()
         self.split_count = 0  # how many times this chunk was split
 
     @property
+    def total_size(self):
+        return self.end - self.start + 1
+
+    @property
+    def downloaded(self):
+        return self.current_offset - self.start
+
+    @property
     def remaining(self):
-        return self.total_size - self.downloaded
+        return self.end - self.current_offset + 1
 
     @property
     def is_complete(self):
-        return self.downloaded >= self.total_size
+        return self.remaining <= 0
 
     @property
     def speed(self):
         return self.speed_tracker.current_speed
-
-    def cancel(self):
-        self._cancel_event.set()
-
-    @property
-    def cancelled(self):
-        return self._cancel_event.is_set()
 
 
 class SwarmEngine:
@@ -102,13 +127,17 @@ class SwarmEngine:
     def __init__(self, url, dest_folder=None, connections=None, download_id=None):
         self.cfg = Config().load()
         self.url = url
+        self._saved_url = strip_login(url)  # what the database and history may hold
         self.dest_folder = dest_folder or self.cfg.get("download_dir")
         self.max_connections = connections or self.cfg.get("max_connections_per_download", 32)
         self.download_id = download_id or generate_download_id(url)
         self.state = StateManager()
 
-        self.filename = None
-        self.filepath = None
+        self.filename = None  # name of the finished file, always basename(filepath)
+        self.filepath = None  # where the finished file goes; does not exist until completed
+        self.file_hash = None
+        self._part_path = None  # the file being written
+        self.allow_web_page = False  # save a text/html reply even if a binary file was expected
         self.file_size = 0
         self.supports_range = False
         self.etag = None
@@ -134,7 +163,10 @@ class SwarmEngine:
         self._paused = False
         self._forced_filename = None
         self._extra_headers = {}
+        self._proxy = None  # used in place of the setting
         self._write_buffer = None  # WriteAheadBuffer instance
+        self._task = self._loop = None
+        self._no_way_back = False  # the file is getting its real name: too late to stop
 
     # ── DNS Pre-resolution ──
 
@@ -153,25 +185,20 @@ class SwarmEngine:
 
     # ── Server Probing ──
 
-    def _build_headers(self, extra=None, for_probe=False):
+    def _build_headers(self, extra=None):
         """Build browser-realistic headers to avoid 403 blocks.
 
-        CRITICAL: for_probe=True uses Accept-Encoding: gzip (browser-like for probe).
-        Data requests use Accept-Encoding: identity to get RAW BYTES — no decompression.
-        This prevents the Content-Length/decompressed-size mismatch that causes
-        downloads to overshoot their expected size.
+        Every request, the probe included, asks for identity encoding. Sizes and byte
+        ranges are only comparable between replies that use the same encoding.
         """
         parsed = urlparse(self.url)
-        origin = f"{parsed.scheme}://{parsed.netloc}"
+        origin = f"{parsed.scheme}://{host_port(self.url)}"
 
         headers = {
             "User-Agent": self.cfg.get("user_agent"),
             "Accept": "*/*",
             "Accept-Language": "en-US,en;q=0.9",
-            # identity = raw bytes, no server-side compression
-            # This is the KEY fix: gzip caused Content-Length to be compressed size
-            # while aiohttp auto-decompressed to larger actual size → overshoot
-            "Accept-Encoding": "gzip, deflate, br" if for_probe else "identity",
+            "Accept-Encoding": "identity",
             "Connection": "keep-alive",
             "Sec-Fetch-Dest": "document",
             "Sec-Fetch-Mode": "navigate",
@@ -186,125 +213,141 @@ class SwarmEngine:
         if self.cfg.get("auto_referer", True):
             headers["Referer"] = origin + "/"
 
-        if self._extra_headers:
-            headers.update(self._extra_headers)
+        for name, value in self._extra_headers.items():
+            if name.lower() not in ENGINE_HEADERS:
+                headers = {k: v for k, v in headers.items() if k.lower() != name.lower()}
+                headers[name] = value
         if extra:
             headers.update(extra)
         return headers
 
+    async def _keep_headers_on_site(self, request, handler):
+        """aiohttp middleware, called for every hop: the user's own headers are
+        for the site in the link, so drop them when a redirect leaves it."""
+        first, now = yarl.URL(self.url), request.url
+        same_site = now.host == first.host and (
+            (now.scheme, now.port) == (first.scheme, first.port)
+            or (first.scheme == "http" and now.scheme == "https" and now.is_default_port())
+        )
+        if not same_site:
+            for name in self._extra_headers:
+                if name.lower() not in _HARMLESS_HEADERS:
+                    request.headers.popall(name, None)
+        return await handler(request)
+
     async def _probe_server(self, session):
-        """Probe server with HEAD → GET fallback, early 403 detection, Content-Disposition."""
+        """Learn size, range support, validators and name from the same kind of request
+        that will carry the data: a GET for byte 0. HEAD replies can differ from GET replies."""
+        max_retries = self.cfg.get("max_retries", 5)
+        base_delay = self.cfg.get("retry_base_delay", 1.0)
         timeout = aiohttp.ClientTimeout(total=self.cfg.get("connect_timeout", 15))
-        headers = self._build_headers(for_probe=True)
-        content_disposition = None
+        headers = self._build_headers({"Range": "bytes=0-0"})
+        host = host_port(self.url)
 
-        probe_resp = None
-        head_status = None
-        try:
-            async with session.head(self.url, allow_redirects=True, timeout=timeout,
-                                    headers=headers) as resp:
-                head_status = resp.status
-                if resp.status < 400:
-                    probe_resp = resp
-                    self.file_size = int(resp.headers.get("Content-Length", 0))
-                    self.supports_range = resp.headers.get("Accept-Ranges", "").lower() == "bytes"
-                    self.etag = resp.headers.get("ETag")
-                    self.last_modified = resp.headers.get("Last-Modified")
-                    self.content_type = resp.headers.get("Content-Type", "")
-                    content_disposition = resp.headers.get("Content-Disposition")
-                elif resp.status == 405:
-                    # Server doesn't support HEAD — fall through to GET probe
-                    log.debug("Server returned 405 for HEAD, falling back to GET probe")
-                elif resp.status in _AUTH_ERRORS:
-                    log.warning(f"HEAD probe returned {resp.status} — will retry with GET")
-        except aiohttp.ClientSSLError as e:
-            raise DownloadError(
-                f"SSL/TLS error connecting to {urlparse(self.url).netloc}: {e}. "
-                f"If the server uses a self-signed certificate, set ssl_verify=false in settings."
-            ) from e
-        except aiohttp.ClientConnectorError as e:
-            raise DownloadError(f"Cannot connect to {urlparse(self.url).netloc}: {e}") from e
-        except Exception:
-            pass
-
-        # Fallback: GET with Range header (handles servers that block HEAD)
-        if not probe_resp or self.file_size == 0:
+        for attempt in range(max_retries + 1):
+            delay = min(base_delay * (2 ** attempt), 60)
             try:
-                range_headers = self._build_headers({"Range": "bytes=0-0"}, for_probe=True)
-                async with session.get(self.url, headers=range_headers,
-                                       timeout=timeout, allow_redirects=True) as resp:
-                    if resp.status in (200, 206):
-                        cr = resp.headers.get("Content-Range", "")
-                        if cr and "/" in cr:
-                            try:
-                                self.file_size = int(cr.split("/")[-1])
-                            except (ValueError, IndexError):
-                                pass
-                        if not self.file_size:
-                            self.file_size = int(resp.headers.get("Content-Length", 0))
-                        self.supports_range = resp.status == 206 or "Content-Range" in resp.headers
-                        self.etag = self.etag or resp.headers.get("ETag")
-                        self.content_type = self.content_type or resp.headers.get("Content-Type", "")
-                        content_disposition = content_disposition or resp.headers.get("Content-Disposition")
-                    elif resp.status in (403, 401):
-                        # Both HEAD and GET failed with auth error — fail fast
-                        raise DownloadError(
-                            f"HTTP {resp.status} — server blocked the request. "
+                async with session.get(self.url, headers=headers, timeout=timeout,
+                                       allow_redirects=True, proxy=self._proxy) as resp:
+                    if resp.status == 429 or _is_retryable_status(resp.status):
+                        problem = f"HTTP {resp.status}: {self._status_reason(resp.status)}"
+                        delay = _parse_retry_after(resp) or delay
+                    elif resp.status in _AUTH_ERRORS:
+                        raise PermanentDownloadError(
+                            f"HTTP {resp.status}: server blocked the request. "
                             f"This may require authentication, cookies, or the resource "
-                            f"may be restricted. Try providing a cookie file or check the URL."
-                        )
-                    elif _is_permanent_error(resp.status):
-                        raise DownloadError(f"HTTP {resp.status} — {self._status_reason(resp.status)}")
-            except DownloadError:
-                raise
-            except Exception as e:
-                log.warning(f"Range probe failed: {e}")
-                # If HEAD also returned 403, fail now instead of silently continuing
-                if head_status in (403, 401):
-                    raise DownloadError(
-                        f"HTTP {head_status} — server blocked the request. "
-                        f"Try providing a cookie file or browser-session cookies."
-                    )
-
-        if self._forced_filename:
-            self.filename = self._forced_filename
-        else:
-            self.filename = extract_filename(self.url, content_disposition)
-
-        self.filepath = os.path.join(self.dest_folder, self.filename)
-
-        base, ext = os.path.splitext(self.filepath)
-        counter = 1
-        while os.path.exists(self.filepath) and not await self._can_resume():
-            self.filepath = f"{base} ({counter}){ext}"
-            counter += 1
-
-        if self.file_size > 0 and not self.supports_range:
-            try:
-                range_headers = self._build_headers({"Range": "bytes=0-0"}, for_probe=True)
-                async with session.get(self.url, headers=range_headers,
-                                       timeout=timeout) as test_resp:
-                    if test_resp.status == 206:
-                        self.supports_range = True
-            except Exception:
-                pass
+                            f"may be restricted. Try providing a cookie file or check the URL.")
+                    elif resp.status >= 400 and resp.status != 416:  # 416: an empty file
+                        raise PermanentDownloadError(
+                            f"HTTP {resp.status}: {self._status_reason(resp.status)}")
+                    else:
+                        self._read_probe(resp)
+                        break
+            except aiohttp.ClientSSLError as e:
+                raise DownloadError(
+                    f"SSL/TLS error connecting to {host}: {e}. "
+                    f"If the server uses a self-signed certificate, set ssl_verify=false in settings."
+                ) from e
+            except (aiohttp.ClientConnectorError, aiohttp.InvalidURL) as e:
+                raise DownloadError(f"Cannot connect to {host}: {e}") from e
+            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                problem = str(e) or "no reply in time"
+            if attempt == max_retries:
+                raise DownloadError(f"The server did not answer properly: {problem}")
+            log.warning(f"Probe failed ({problem}), retrying in {delay:.1f}s")
+            await asyncio.sleep(delay)
 
         log.info(f"Probed: {self.filename} | {format_size(self.file_size)} | "
                  f"Range: {self.supports_range}")
+
+    def _read_probe(self, resp):
+        self.file_size = 0  # 0 = unknown
+        self.supports_range = False
+        if resp.status == 206:
+            _, total = _parse_content_range(resp)
+            if total:  # '/*' means the server does not know: stream it
+                self.file_size = total
+                self.supports_range = True
+        elif resp.status != 416:
+            self.file_size = resp.content_length or 0
+        self.etag = resp.headers.get("ETag")
+        self.last_modified = resp.headers.get("Last-Modified")
+        if not (self.etag or self.last_modified):
+            self.supports_range = False  # parts of two versions would look alike, one reply is always whole
+        disposition = resp.headers.get("Content-Disposition")
+        self.filename = (sanitize_filename(self._forced_filename) if self._forced_filename
+                         else extract_filename(self.url, disposition))
+        self._expect_attachment = "attachment" in (disposition or "").lower()
+        self.content_type = "" if resp.status == 416 else resp.headers.get("Content-Type", "")
+        self._refuse_web_page(self.filename)
+        if self._packing(resp):  # size and ranges are those of the packed bytes
+            self.file_size, self.supports_range = 0, False
+
+    def _packing(self, resp):
+        """True when this reply has to be unpacked to get the file. We ask for plain bytes,
+        but a few servers pack every reply."""
+        packing = resp.headers.get("Content-Encoding", "").strip().lower()
+        if self.filename.lower().endswith(_PACKED_FILES):
+            return False
+        if packing in ("gzip", "x-gzip", "deflate"):
+            return True
+        if "," in packing or packing in ("br", "zstd", "compress", "x-compress"):
+            raise PermanentDownloadError(
+                f"The server sent the file packed ({packing}), which FrostFlow cannot unpack.")
+        return False  # some servers write a character set or other nonsense here
+
+    def _refuse_web_page(self, filename):
+        """Stop when a sign-in or error page arrives in place of a binary file."""
+        kind = self.content_type.split(";")[0].strip().lower()
+        ext = os.path.splitext(filename or "")[1].lstrip(".").lower()
+        if (kind in ("text/html", "application/xhtml+xml") and ext in _NEVER_A_WEB_PAGE
+                and not self._expect_attachment and not self.allow_web_page):
+            raise WebPageError(
+                "The site sent a web page, not a file. The link may have expired or need a login.")
+
+    def _validator(self):
+        """The If-Range value that proves two replies are the same version, or None."""
+        if self.etag and not self.etag.startswith("W/"):
+            return self.etag
+        return self.last_modified
+
+    @property
+    def _can_continue_later(self):
+        return bool(self.supports_range and self.file_size > 0 and self._validator())
 
     @staticmethod
     def _status_reason(status):
         """Human-readable reason for common HTTP errors."""
         reasons = {
             400: "Bad Request",
-            401: "Unauthorized — authentication required",
-            403: "Forbidden — access denied",
-            404: "Not Found — file does not exist at this URL",
+            401: "Unauthorized, authentication required",
+            403: "Forbidden, access denied",
+            404: "Not Found, file does not exist at this URL",
             405: "Method Not Allowed",
             408: "Request Timeout",
-            410: "Gone — resource permanently removed",
+            410: "Gone, resource permanently removed",
             416: "Range Not Satisfiable",
-            429: "Too Many Requests — rate limited",
+            429: "Too Many Requests, rate limited",
             451: "Unavailable For Legal Reasons",
             500: "Internal Server Error",
             502: "Bad Gateway",
@@ -312,16 +355,6 @@ class SwarmEngine:
             504: "Gateway Timeout",
         }
         return reasons.get(status, f"HTTP Error {status}")
-
-    async def _can_resume(self):
-        existing = await self.state.get_resumable_download(self.url)
-        if not existing:
-            return False
-        if not os.path.exists(existing["filepath"]):
-            return False
-        if self.etag and existing.get("etag") and self.etag != existing["etag"]:
-            return False
-        return True
 
     # ── Chunk Planning ──
 
@@ -351,7 +384,7 @@ class SwarmEngine:
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
-            log.warning("SSL verification disabled — connections are not secure")
+            log.warning("SSL verification disabled, connections are not secure")
             return ctx
         return None  # use default (verified) context
 
@@ -378,19 +411,63 @@ class SwarmEngine:
             return None
 
     async def execute(self, progress_callback=None):
-        """Main entry point. Downloads the file with full resilience."""
+        """Download the file. Returns "completed", "paused" or "cancelled", or raises DownloadError.
+
+        pause() and cancel() work at any moment and from any thread, also while a
+        worker waits for a silent server or a Retry-After.
+        """
         self._progress_callback = progress_callback
         self._start_time = time.time()
         self._status = "downloading"
+        self.state.init_db_sync()
+        self._loop = asyncio.get_running_loop()
+        self._task = asyncio.ensure_future(self._run())
+        if self._cancelled:  # asked to stop before we started
+            self._task.cancel()
+        try:
+            await self._task
+        except asyncio.CancelledError:
+            if not self._cancelled:  # our caller was cancelled, for example by Ctrl+C
+                self._status = "paused"
+                await self.state.update_download_status(self.download_id, "paused")
+                raise
+        except Exception as e:
+            if not self._cancelled:  # an error caused by a stop is not a failure
+                await self._fail(e)
+        finally:
+            if self._status != "completed" and self._cancelled:
+                if self._paused:
+                    self._status = "paused"
+                    await self.state.update_download_status(self.download_id, "paused")
+                else:
+                    self._status = "cancelled"
+                    await self._discard()
+            if self._status != "completed" and not self._can_continue_later:
+                self._remove_part()  # nothing can ever continue it
+            with _LIVE_LOCK:
+                for key in [k for k, v in _LIVE.items() if v is self]:
+                    del _LIVE[key]
+        return self._status
 
-        await self.state.init_db()
+    async def _fail(self, e):
+        self._status = "error"
+        reason = strip_login(str(e)) or type(e).__name__
+        log.error(f"Download failed: {self.filename} - {reason}")
+        await self.state.update_download_status(self.download_id, "error", reason)
+        if self._progress_callback:
+            self._fire_progress(-1, 0, 0, error=reason)
+        if isinstance(e, DownloadError) and str(e) == reason:
+            raise e
+        raise DownloadError(reason) from e
+
+    async def _run(self):
         await self._resolve_dns()
 
         # Build SSL context
         ssl_ctx = self._build_ssl_context()
 
         # Build connector — aggressive connection pooling for max throughput
-        proxy = self.cfg.get("proxy")
+        self._proxy = self._proxy or self.cfg.get("proxy") or None
         connector = aiohttp.TCPConnector(
             limit=self.max_connections * 2,
             limit_per_host=self.max_connections * 2,
@@ -410,246 +487,297 @@ class SwarmEngine:
         # Load cookie jar if configured
         cookie_jar = self._load_cookie_jar()
 
-        try:
-            session_kwargs = dict(
-                connector=connector, timeout=timeout, headers=headers,
-                read_bufsize=2 ** 18,  # 256KB internal read buffer (default is 64KB)
-                auto_decompress=False,  # RAW BYTES — no gzip/br decompression overhead
-                # This is critical: decompression was burning CPU and causing
-                # Content-Length mismatch (compressed size != decompressed size)
-            )
-            if cookie_jar:
-                session_kwargs["cookie_jar"] = cookie_jar
-
-            async with aiohttp.ClientSession(**session_kwargs) as session:
-                # Store proxy URL for use in individual requests
-                self._proxy = proxy
-                await self._probe_server(session)
-
-                if self.file_size == 0:
-                    await self._download_streamed(session)
-                    return
-
-                resumed = await self._try_resume(session)
-                if not resumed:
-                    await self._fresh_download(session)
-
-                # Flush write buffer
-                if self._write_buffer:
-                    await self._write_buffer.flush_and_close()
-
-                if self._cancelled:
-                    self._status = "paused"
-                    await self.state.update_download_status(self.download_id, "paused")
-                    return
-
-                self._status = "completed"
-                duration = time.time() - self._start_time
-                actual_size = os.path.getsize(self.filepath) if os.path.exists(self.filepath) else self.file_size
-                avg_speed = actual_size / max(duration, 0.001)
-
-                # Post-download hash verification
-                file_hash = None
-                if self.cfg.get("checksum_verify", True) and os.path.exists(self.filepath):
-                    from .utils import compute_file_hash
-                    try:
-                        loop = asyncio.get_event_loop()
-                        file_hash = await loop.run_in_executor(
-                            None, compute_file_hash, self.filepath, "sha256"
-                        )
-                        log.info(f"SHA-256: {file_hash}")
-                    except Exception as e:
-                        log.warning(f"Hash computation failed: {e}")
-                self.file_hash = file_hash
-
-                await self.state.update_download_status(self.download_id, "completed")
-                await self.state.add_to_history(
-                    self.url, self.filename, actual_size, duration, avg_speed
-                )
-
-                log.info(f"Completed: {self.filename} | {format_size(actual_size)} "
-                         f"in {format_eta(duration)} ({format_speed(avg_speed)})")
-
-                if self._progress_callback:
-                    self._fire_progress(100, avg_speed, 0)
-
-        except Exception as e:
-            self._status = "error"
-            log.error(f"Download failed: {self.filename} - {e}")
-            await self.state.update_download_status(
-                self.download_id, "error", str(e)
-            )
-            if self._progress_callback:
-                self._fire_progress(-1, 0, 0, error=str(e))
-            raise DownloadError(str(e)) from e
-
-    async def _fresh_download(self, session):
-        """Start a new download from scratch with write-ahead buffering."""
-        os.makedirs(os.path.dirname(self.filepath) or ".", exist_ok=True)
-
-        # Pre-allocate file
-        with open(self.filepath, "wb") as f:
-            f.truncate(self.file_size)
-
-        # Initialize write-ahead buffer
-        wb_size = self.cfg.get("write_buffer_size", 67108864)
-        flush_interval = self.cfg.get("flush_interval", 1.0)
-        self._write_buffer = WriteAheadBuffer(
-            self.filepath, self.file_size,
-            max_buffer_bytes=wb_size,
-            flush_interval=flush_interval,
+        session_kwargs = dict(
+            connector=connector, timeout=timeout, headers=headers,
+            read_bufsize=2 ** 18,  # 256KB internal read buffer (default is 64KB)
+            auto_decompress=False,  # RAW BYTES — no gzip/br decompression overhead
+            # This is critical: decompression was burning CPU and causing
+            # Content-Length mismatch (compressed size != decompressed size)
         )
-        await self._write_buffer.start()
+        if cookie_jar:
+            session_kwargs["cookie_jar"] = cookie_jar
+        if self._extra_headers:
+            session_kwargs["middlewares"] = (self._keep_headers_on_site,)
 
-        num_conns = self.connection_scaler.current
-        chunk_plan = self._plan_chunks(num_conns)
+        async with aiohttp.ClientSession(**session_kwargs) as session:
+            await self._transfer(session)
+        await self._finish()
 
+    def _claim(self, download_id):
+        """Mark a download as running in this process. False if another engine has it."""
+        with _LIVE_LOCK:
+            return _LIVE.setdefault(download_id, self) is self
+
+    async def _transfer(self, session):
+        """Fetch every byte into the part file. If the file on the server changes, or its
+        range replies cannot be trusted, start over. The last try is one plain stream,
+        which is correct whatever the server does with ranges."""
+        for attempt in range(3):
+            await self._wait_for_old_run()
+            await self._probe_server(session)
+            if attempt == 2:
+                self.supports_range = False
+            if not await self._try_resume():
+                await self._start_fresh()
+            try:
+                if self.supports_range:
+                    await self._download_ranges(session)
+                else:
+                    await self._download_streamed(session)
+                return
+            except RemoteChanged as e:
+                log.warning(f"{e} Starting over.")
+                await self._discard()
+
+    async def _wait_for_old_run(self):
+        """Pause then resume, fast: the paused engine may still be closing its part file."""
+        for _ in range(450):  # 90 s
+            if self._claim(self.download_id):
+                return
+            await asyncio.sleep(0.2)
+        raise DownloadError("This download is already running.")
+
+    async def _start_fresh(self):
+        """Reserve a name, create the part file and the database row."""
+        os.makedirs(self.dest_folder or ".", exist_ok=True)
+        free = shutil.disk_usage(self.dest_folder or ".").free
+        if self.file_size > free:
+            raise DownloadError(f"Not enough disk space: {format_size(self.file_size)} needed, "
+                                f"{format_size(free)} free.")
+        self.filepath, self._part_path = reserve_part_file(self.dest_folder, self.filename)
+        self._part_stat = os.stat(self._part_path)
+        self.filename = os.path.basename(self.filepath)
+        plan = []
+        if self.supports_range:
+            try:
+                with open(self._part_path, "r+b") as f:
+                    f.truncate(self.file_size)
+            except OSError as e:
+                self._remove_part()
+                raise DiskWriteError(f"Could not create the file: {e}") from e
+            plan = self._plan_chunks(self.connection_scaler.current)
+        self.workers = [ChunkWorker(*c) for c in plan]
+        self._downloaded_bytes = 0
         await self.state.create_download(
-            self.download_id, self.url, self.filename, self.filepath,
-            self.file_size, len(chunk_plan), self.supports_range,
+            self.download_id, self._saved_url, self.filename, self._part_path,
+            self.file_size, max(len(plan), 1), self.supports_range,
             self.etag, self.last_modified
         )
-        await self.state.create_chunks(
-            self.download_id,
-            [(idx, start, end) for idx, start, end in chunk_plan]
-        )
 
-        self.workers = [ChunkWorker(idx, start, end) for idx, start, end in chunk_plan]
-        await self._run_workers(session)
-
-    async def _try_resume(self, session):
-        """Attempt to resume a previous download."""
-        existing = await self.state.get_resumable_download(self.url)
-        if not existing:
+    async def _try_resume(self):
+        """Continue this download's part file, but only if it is provably the same file."""
+        row = await self.state.get_download(self.download_id)
+        if not row or row["status"] == "completed":
             return False
-        if not os.path.exists(existing["filepath"]):
+        self._refuse_web_page(row["filename"])  # the URL alone may not show the file type
+        part = row["filepath"]
+        ours = part.endswith(PART_SUFFIX)  # versions before part files saved unreliable progress
+        chunks = await self.state.get_chunks(row["id"])
+        if not (ours and self._can_continue_later
+                and row["file_size"] == self.file_size
+                and row["etag"] == self.etag and row["last_modified"] == self.last_modified
+                and os.path.exists(part) and os.path.getsize(part) == self.file_size
+                and _covers_whole_file(chunks, self.file_size)):
+            log.info("Cannot continue the earlier part, starting over")
+            if not ours:
+                log.warning(f"An unfinished file from an older version was left at {part}")
+            await discard_download(row["id"])
             return False
-        if self.etag and existing.get("etag") and self.etag != existing["etag"]:
-            log.info("Server resource changed, cannot resume")
-            return False
 
-        self.download_id = existing["id"]
-        self.filepath = existing["filepath"]
-        self.filename = existing["filename"]
-
-        chunks = await self.state.get_incomplete_chunks(self.download_id)
-        if not chunks:
-            log.info("All chunks already complete, nothing to resume")
-            return True
-
-        # Initialize write-ahead buffer for resume
-        wb_size = self.cfg.get("write_buffer_size", 67108864)
-        flush_interval = self.cfg.get("flush_interval", 1.0)
-        self._write_buffer = WriteAheadBuffer(
-            self.filepath, self.file_size,
-            max_buffer_bytes=wb_size,
-            flush_interval=flush_interval,
-        )
-        await self._write_buffer.start()
-
-        self.workers = []
-        for c in chunks:
-            w = ChunkWorker(c["chunk_index"], c["start_byte"], c["end_byte"], c["downloaded_bytes"])
-            w.retries = c["retries"]
-            self.workers.append(w)
-
-        self._downloaded_bytes = existing["downloaded_bytes"]
+        self._part_path = part
+        self._part_stat = os.stat(part)
+        self.filepath = part[:-len(PART_SUFFIX)]
+        self.filename = os.path.basename(self.filepath)
+        self.workers = [ChunkWorker(c["chunk_index"], c["start_byte"], c["end_byte"],
+                                    c["downloaded_bytes"]) for c in chunks]
+        self._downloaded_bytes = sum(w.downloaded for w in self.workers)
         log.info(f"Resuming: {self.filename} from {format_size(self._downloaded_bytes)}")
-
         await self.state.update_download_status(self.download_id, "downloading")
-        await self._run_workers(session)
         return True
 
-    async def _run_workers(self, session):
-        """Run all chunk workers with IDM-style monitoring and work-stealing."""
-        tasks = {}
-        for w in self.workers:
-            task = asyncio.create_task(self._download_chunk(session, w))
-            tasks[w.index] = task
+    def _remove_part(self):
+        if self._part_path:
+            _unlink(self._part_path)
+            self._part_path = None
 
-        monitor = asyncio.create_task(self._monitor_workers(session, tasks))
+    async def _discard(self):
+        self._remove_part()
+        await discard_download(self.download_id)
 
-        try:
-            await asyncio.gather(*tasks.values())
-        except Exception:
-            pass
-        finally:
-            monitor.cancel()
+    async def _finish(self):
+        """Hash the part file, give it its real name, then record it. In that order, so a
+        file under its real name is always complete."""
+        now = os.stat(self._part_path)
+        if not os.path.samestat(now, self._part_stat):  # another process started this link over
+            self._part_path = None  # not ours: leave it alone
+            raise DownloadError("Another FrostFlow is downloading the same file.")
+        size = now.st_size
+        if self.file_size and size != self.file_size:
+            raise DownloadError(f"The file is {size} bytes but should be {self.file_size}.")
+        self.file_size = size
+        loop = asyncio.get_running_loop()
+        if self.cfg.get("checksum_verify", True):
+            stop = threading.Event()
+            hashing = loop.run_in_executor(
+                None, compute_file_hash, self._part_path, "sha256", 1048576, stop.is_set)
             try:
-                await monitor
+                self.file_hash = await asyncio.shield(hashing)
+                log.info(f"SHA-256: {self.file_hash}")
             except asyncio.CancelledError:
-                pass
+                stop.set()  # Windows cannot delete a file that is still open
+                await asyncio.wait({hashing})
+                raise
+            except Exception as e:
+                log.warning(f"Hash computation failed: {e}")
 
-        failed = [w for w in self.workers if not w.is_complete and not self._cancelled]
+        self._no_way_back = True
+        self.filepath = await loop.run_in_executor(
+            None, move_no_replace, self._part_path, os.path.dirname(self.filepath), self.filename)
+        self.filename = os.path.basename(self.filepath)
+        self._part_path = None
+        self._status = "completed"
+        self._downloaded_bytes = size
+
+        duration = time.time() - self._start_time
+        avg_speed = size / max(duration, 0.001)
+        await self.state.finish_download(
+            self.download_id, self.filename, self.filepath, size, self.file_hash)
+        await self.state.add_to_history(self._saved_url, self.filename, size, duration, avg_speed)
+        log.info(f"Completed: {self.filename} | {format_size(size)} "
+                 f"in {format_eta(duration)} ({format_speed(avg_speed)})")
+        if self._progress_callback:
+            self._fire_progress(100, avg_speed, 0)
+
+    async def move_to(self, folder):
+        """Move the finished file into folder without replacing anything, and record it."""
+        self.filepath = await asyncio.get_running_loop().run_in_executor(
+            None, move_no_replace, self.filepath, folder, self.filename)
+        self.filename = os.path.basename(self.filepath)
+        await self.state.update_filepath(self.download_id, self.filename, self.filepath)
+
+    async def _download_ranges(self, session):
+        """Run the chunk workers against the part file, saving progress as it goes."""
+        self._write_buffer = WriteAheadBuffer(
+            self._part_path,
+            max_buffer_bytes=self.cfg.get("write_buffer_size", 134217728),
+            flush_interval=self.cfg.get("flush_interval", 0.5),
+        )
+        await self._write_buffer.start()
+        stop = asyncio.Event()
+        saver = asyncio.create_task(self._save_loop(stop))
+        try:
+            await self._run_workers(session)
+        finally:
+            closing = asyncio.ensure_future(self._close_part(stop, saver))
+            try:
+                await asyncio.shield(closing)
+            except asyncio.CancelledError:
+                await asyncio.wait({closing})  # half a close would lose bytes already received
+                raise
+        if self._write_buffer.error:
+            raise DiskWriteError(f"Could not write to disk: {self._write_buffer.error}")
+        if any(w.committed != w.total_size for w in self.workers):
+            raise DownloadError("Some of the file was not written to disk.")
+
+    async def _close_part(self, stop, saver):
+        stop.set()
+        await saver
+        await self._write_buffer.close()
+        await self._save_progress()
+
+    async def _save_loop(self, stop):
+        while not stop.is_set():
+            try:
+                async with asyncio.timeout(2):
+                    await stop.wait()
+            except asyncio.TimeoutError:
+                await self._save_progress()
+
+    async def _save_progress(self):
+        """The only place that saves progress. Counts first, then fsync, then the database:
+        the database can be behind the disk but never ahead of it."""
+        rows = [(w.index, w.start, w.end, w.committed,
+                 "completed" if w.committed == w.total_size else w.status,
+                 w.retries, w.error) for w in self.workers]
+        try:
+            await self._write_buffer.sync()
+            await self.state.save_progress(self.download_id, rows)
+        except Exception as e:
+            log.warning(f"Could not save progress: {e}")
+
+    async def _run_workers(self, session):
+        """Run all chunk workers, including ones added later by _split_chunk."""
+        self._tasks = {asyncio.create_task(self._download_chunk(session, w)) for w in self.workers}
+        monitor = asyncio.create_task(self._monitor_workers(session))
+        try:
+            while self._tasks:
+                done, _ = await asyncio.wait(self._tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()  # raises only what must stop the whole download
+                self._tasks -= done
+        finally:
+            leftover = [monitor, *self._tasks]
+            for task in leftover:
+                task.cancel()
+            await asyncio.gather(*leftover, return_exceptions=True)
+
+        failed = [w for w in self.workers if not w.is_complete]
         if failed:
             errors = "; ".join(f"chunk {w.index}: {w.error}" for w in failed)
             raise DownloadError(f"Failed chunks: {errors}")
 
     async def _download_chunk(self, session, worker):
-        """Download a single chunk with smart retry logic.
-        - Permanent errors (404, 410) → fail immediately
+        """Download one chunk, retrying until it is complete.
+        - The file changed, a web page came back, or the disk failed → stop the whole download
+        - Permanent errors (404, 410) → give up on this chunk
         - Rate limits (429) → obey Retry-After header
-        - Server errors (5xx) → exponential backoff with jitter
-        - Connection errors → retry with backoff
+        - Anything else → exponential backoff with jitter
+        Retries count in a row: any progress resets them.
         """
         max_retries = self.cfg.get("max_retries", 5)
         base_delay = self.cfg.get("retry_base_delay", 1.0)
 
-        while worker.retries <= max_retries and not worker.is_complete and not self._cancelled:
+        while not worker.is_complete:
+            before = worker.current_offset
             try:
                 worker.status = "downloading"
                 await self._fetch_range(session, worker)
                 if worker.is_complete:
-                    worker.status = "completed"
-                    await self.state.update_chunk_status(
-                        self.download_id, worker.index, "completed"
-                    )
-                return
+                    break
+                if worker.current_offset == before:
+                    raise DownloadError("the server sent an empty reply")
+                worker.retries = 0  # a short but valid reply: ask for the rest
             except asyncio.CancelledError:
                 worker.status = "paused"
                 raise
-            except PermanentDownloadError as e:
-                # Don't retry permanent errors (404, 410, etc.)
+            except (RemoteChanged, WebPageError, DiskWriteError):
                 worker.status = "failed"
-                worker.error = str(e)
-                await self.state.update_chunk_status(
-                    self.download_id, worker.index, "failed", str(e)
-                )
-                log.error(f"Chunk {worker.index} permanent failure: {e}")
-                return
-            except RateLimitError as e:
-                # Obey server rate limits
-                worker.retries += 1
-                worker.error = str(e)
-                delay = e.retry_after or (base_delay * (2 ** (worker.retries - 1)))
-                log.warning(f"Chunk {worker.index} rate limited, waiting {delay:.1f}s")
-                await asyncio.sleep(delay)
+                raise
             except Exception as e:
+                if worker.current_offset > before:
+                    worker.retries = 0
                 worker.retries += 1
-                worker.error = str(e)
-                await self.state.increment_chunk_retry(self.download_id, worker.index)
-                log.warning(f"Chunk {worker.index} attempt {worker.retries} failed: {e}")
-
-                if worker.retries > max_retries:
+                worker.error = str(e) or type(e).__name__
+                if isinstance(e, PermanentDownloadError) or worker.retries > max_retries:
                     worker.status = "failed"
-                    await self.state.update_chunk_status(
-                        self.download_id, worker.index, "failed", str(e)
-                    )
+                    log.error(f"Chunk {worker.index} failed: {worker.error}")
                     return
+                delay = min(base_delay * (2 ** (worker.retries - 1)), 60)  # cap at 60 seconds
+                delay += delay * 0.3 * (worker.index % 100 / 100)
+                delay = getattr(e, "retry_after", None) or delay
+                log.warning(f"Chunk {worker.index} attempt {worker.retries} failed: "
+                            f"{worker.error}; retrying in {delay:.1f}s")
+                await asyncio.sleep(delay)
 
-                delay = base_delay * (2 ** (worker.retries - 1))
-                delay = min(delay, 60)  # cap at 60 seconds
-                jitter = delay * 0.3 * (hash(worker.index) % 100 / 100)
-                await asyncio.sleep(delay + jitter)
+        worker.status = "completed" if worker.is_complete else "paused"
 
     async def _fetch_range(self, session, worker):
         """Fetch bytes for a chunk using write-ahead buffering."""
         start = worker.current_offset
-        end = worker.end
-        if start > end:
-            return
-
-        headers = self._build_headers({"Range": f"bytes={start}-{end}"})
+        extra = {"Range": f"bytes={start}-{worker.end}"}
+        if self._validator():
+            extra["If-Range"] = self._validator()  # a changed file then comes back as 200
+        headers = self._build_headers(extra)
         shaper = AIMDShaper(
             min_size=self.cfg.get("buffer_min", 16384),
             max_size=self.cfg.get("buffer_max", 8388608),
@@ -659,17 +787,7 @@ class SwarmEngine:
             decrease_rate=self.cfg.get("aimd_decrease_rate", 0.6),
         )
 
-        proxy = getattr(self, "_proxy", None)
-        request_kwargs = dict(headers=headers)
-        if proxy:
-            request_kwargs["proxy"] = proxy
-
-        async with session.get(self.url, **request_kwargs) as resp:
-            if resp.status == 416:
-                log.info(f"Chunk {worker.index} got 416 — marking complete")
-                worker.downloaded = worker.total_size
-                worker.current_offset = worker.end + 1
-                return
+        async with session.get(self.url, headers=headers, proxy=self._proxy) as resp:
             if resp.status == 429:
                 retry_after = _parse_retry_after(resp)
                 raise RateLimitError(
@@ -678,113 +796,96 @@ class SwarmEngine:
                 )
             if _is_permanent_error(resp.status):
                 raise PermanentDownloadError(
-                    f"HTTP {resp.status} — {self._status_reason(resp.status)}"
+                    f"HTTP {resp.status}: {self._status_reason(resp.status)}"
                 )
-            if resp.status not in (200, 206):
+            if resp.status in (200, 206):
+                self.content_type = resp.headers.get("Content-Type", "")
+                self._refuse_web_page(self.filename)  # before the next check: keep the part file
+            if resp.status in (200, 416):
+                raise RemoteChanged("The file on the server changed, or it stopped accepting ranges.")
+            if resp.status != 206:
                 raise DownloadError(f"HTTP {resp.status} for chunk {worker.index}")
-
-            # If server returned 200 (ignoring Range), we need to skip to our offset
-            # and only read our portion. This prevents all workers downloading the full file.
-            if resp.status == 200 and worker.current_offset > 0:
-                skip_to = worker.current_offset
-                log.warning(f"Chunk {worker.index}: server ignored Range header (200 vs 206). "
-                            f"Discarding first {skip_to} bytes to reach offset.")
-                skipped = 0
-                while skipped < skip_to:
-                    skip_buf = await resp.content.read(min(1048576, skip_to - skipped))
-                    if not skip_buf:
-                        raise DownloadError(f"Chunk {worker.index}: EOF while seeking to offset")
-                    skipped += len(skip_buf)
+            if self._packing(resp):
+                raise RemoteChanged("The server packed only this part of the file.")
+            got_start, got_total = _parse_content_range(resp)
+            if got_start != start or got_total not in (None, self.file_size):
+                raise RemoteChanged("The server sent a different part of the file than asked.")
+            for name, known in (("ETag", self.etag), ("Last-Modified", self.last_modified)):
+                if known and resp.headers.get(name, known) != known:
+                    raise RemoteChanged("The file on the server changed.")
 
             stall_timeout = self.cfg.get("stall_timeout", 30)
             has_bw_limit = self.bandwidth_limiter.rate_limit > 0
             wb = self._write_buffer
             local_bytes = 0
-            chunk_remaining = worker.end - worker.current_offset + 1  # exact bytes we need
-            persist_interval = 2.0
-            last_persist = time.time()
+            last_report = time.time()
 
-            while not worker.cancelled and chunk_remaining > 0:
+            # worker.end can move while we wait, so ask for `remaining` every time.
+            while worker.remaining > 0:
                 t0 = time.time()
-
-                # Read only what we need — never overshoot the chunk boundary
-                read_size = min(shaper.current_size, chunk_remaining)
-
                 try:
-                    chunk = await asyncio.wait_for(
-                        resp.content.read(read_size),
-                        timeout=stall_timeout
-                    )
+                    # Not wait_for: in Python 3.11 it can lose a cancel that comes together with data
+                    async with asyncio.timeout(stall_timeout):
+                        chunk = await resp.content.read(min(shaper.current_size, worker.remaining))
                 except asyncio.TimeoutError:
                     raise DownloadError(
-                        f"Chunk {worker.index} stalled — no data for {stall_timeout}s"
+                        f"Chunk {worker.index} stalled, no data for {stall_timeout}s"
                     )
                 if not chunk:
                     break
-
-                byte_count = len(chunk)
-                chunk_remaining -= byte_count
-
                 if has_bw_limit:
-                    await self.bandwidth_limiter.acquire(byte_count)
+                    await self.bandwidth_limiter.acquire(len(chunk))
 
-                if wb:
-                    await wb.write(worker.current_offset, chunk)
-                else:
-                    with open(self.filepath, "r+b") as f:
-                        f.seek(worker.current_offset)
-                        f.write(chunk)
-
-                worker.downloaded += byte_count
-                worker.current_offset += byte_count
-                local_bytes += byte_count
+                # No await between trimming and moving the offset, or a split could overlap.
+                chunk = chunk[:max(worker.remaining, 0)]
+                offset = worker.current_offset
+                worker.current_offset += len(chunk)
+                local_bytes += len(chunk)
+                try:
+                    await wb.write(offset, chunk, worker)
+                except Exception as e:
+                    raise DiskWriteError(f"Could not write to disk: {e}") from e
 
                 now = time.time()
-                if local_bytes >= 2097152 or now - last_persist > 0.5:
-                    worker.speed_tracker.record(local_bytes)
-                    self.global_speed.record(local_bytes)
-                    self._downloaded_bytes += local_bytes
+                if local_bytes >= 2097152 or now - last_report > 0.5:
+                    self._record(worker, local_bytes)
                     local_bytes = 0
-
+                    last_report = now
                 shaper.next_buffer_size(t0)
 
-                if now - last_persist > persist_interval:
-                    await self.state.update_chunk_progress(
-                        self.download_id, worker.index,
-                        worker.downloaded, worker.speed
-                    )
-                    last_persist = now
-
-                    if self._progress_callback and now - self._last_progress_fire > 0.25:
-                        self._last_progress_fire = now
-                        self._fire_progress(
-                            int((self._downloaded_bytes / self.file_size) * 100),
-                            self.global_speed.current_speed,
-                            self.global_speed.eta(self.file_size - self._downloaded_bytes),
-                        )
-
-            # Flush remaining local bytes
             if local_bytes > 0:
-                worker.speed_tracker.record(local_bytes)
-                self.global_speed.record(local_bytes)
-                self._downloaded_bytes += local_bytes
+                self._record(worker, local_bytes)
+
+    def _record(self, worker, byte_count):
+        """Update speeds and progress. Called every 2 MB or half second, not on every read."""
+        worker.speed_tracker.record(byte_count)
+        self.global_speed.record(byte_count)
+        self._downloaded_bytes = sum(w.downloaded for w in self.workers)
+        self._report()
+
+    def _report(self):
+        """Tell the caller, at most four times a second."""
+        now = time.time()
+        if self._progress_callback and now - self._last_progress_fire > 0.25:
+            self._last_progress_fire = now
+            self._fire_progress(
+                self.progress,  # 0 while the size is unknown
+                self.global_speed.current_speed,
+                self.global_speed.eta(self.file_size - self._downloaded_bytes) if self.file_size else 0,
+            )
 
     async def _download_streamed(self, session):
-        """Single-stream download with retry for unknown-size or non-range servers."""
+        """One plain GET for the whole file: unknown size, or no usable range support.
+        Every retry starts at byte 0, so the file always comes from a single reply."""
         max_retries = self.cfg.get("max_retries", 5)
         base_delay = self.cfg.get("retry_base_delay", 1.0)
-        stall_timeout = self.cfg.get("stall_timeout", 30)
         headers = self._build_headers()
-        os.makedirs(os.path.dirname(self.filepath) or ".", exist_ok=True)
-
-        proxy = getattr(self, "_proxy", None)
-        request_kwargs = dict(headers=headers)
-        if proxy:
-            request_kwargs["proxy"] = proxy
+        named_size = self.file_size  # what the probe said
 
         for attempt in range(max_retries + 1):
+            self._downloaded_bytes = 0
             try:
-                async with session.get(self.url, **request_kwargs) as resp:
+                async with session.get(self.url, headers=headers, proxy=self._proxy) as resp:
                     if resp.status == 429:
                         retry_after = _parse_retry_after(resp) or (base_delay * (2 ** attempt))
                         log.warning(f"Streamed download rate limited, waiting {retry_after:.1f}s")
@@ -792,7 +893,7 @@ class SwarmEngine:
                         continue
                     if _is_permanent_error(resp.status):
                         raise PermanentDownloadError(
-                            f"HTTP {resp.status} — {self._status_reason(resp.status)}"
+                            f"HTTP {resp.status}: {self._status_reason(resp.status)}"
                         )
                     if resp.status >= 400:
                         if _is_retryable_status(resp.status) and attempt < max_retries:
@@ -802,56 +903,53 @@ class SwarmEngine:
                             await asyncio.sleep(delay)
                             continue
                         raise DownloadError(
-                            f"HTTP {resp.status} — {self._status_reason(resp.status)}"
+                            f"HTTP {resp.status}: {self._status_reason(resp.status)}"
                         )
 
-                    # Detect actual file size from Content-Length if we didn't get it from probe
-                    if self.file_size == 0:
-                        cl = resp.headers.get("Content-Length")
-                        if cl:
-                            try:
-                                self.file_size = int(cl)
-                            except ValueError:
-                                pass
+                    if resp.status not in (200, 203):
+                        raise DownloadError(f"HTTP {resp.status}: the server sent no file")
+                    self.content_type = resp.headers.get("Content-Type", "")
+                    self._refuse_web_page(self.filename)
+                    unpacker = _Unpacker() if self._packing(resp) else None
+                    self.file_size = 0 if unpacker else resp.content_length or 0  # this reply's own size
 
-                    with open(self.filepath, "wb") as f:
+                    with open(self._part_path, "wb") as f:
                         async for chunk in resp.content.iter_chunked(524288):
-                            if self._cancelled:
-                                break
-                            f.write(chunk)
+                            if self.bandwidth_limiter.rate_limit > 0:
+                                await self.bandwidth_limiter.acquire(len(chunk))
+                            try:
+                                f.writelines(unpacker.feed(chunk) if unpacker else (chunk,))
+                                f.flush()
+                            except OSError as e:
+                                raise DiskWriteError(f"Could not write to disk: {e}") from e
                             self._downloaded_bytes += len(chunk)
                             self.global_speed.record(len(chunk))
 
-                            if self._progress_callback:
-                                if self.file_size > 0:
-                                    self._fire_progress(
-                                        int((self._downloaded_bytes / self.file_size) * 100),
-                                        self.global_speed.current_speed,
-                                        self.global_speed.eta(self.file_size - self._downloaded_bytes),
-                                    )
-                                else:
-                                    # Unknown size — show downloaded bytes and speed
-                                    self._fire_progress(
-                                        0,
-                                        self.global_speed.current_speed,
-                                        0,
-                                    )
-                return  # Success
+                            self._report()
+                        # aiohttp raises if the body is shorter than Content-Length, or a chunk is missing
+                        if unpacker:
+                            f.write(unpacker.end())
+                        elif (named_size and resp.content_length is None
+                                and "chunked" not in resp.headers.get("Transfer-Encoding", "").lower()
+                                and self._downloaded_bytes != named_size):
+                            raise aiohttp.ClientPayloadError("the connection ended early")
+                        await asyncio.get_running_loop().run_in_executor(None, os.fsync, f.fileno())
+                return
 
             except PermanentDownloadError:
                 raise
-            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError, zlib.error) as e:
                 if attempt >= max_retries:
                     raise DownloadError(f"Streamed download failed after {max_retries} retries: {e}") from e
                 delay = base_delay * (2 ** attempt)
                 log.warning(f"Streamed download error: {e}, retrying in {delay:.1f}s "
                            f"(attempt {attempt + 1}/{max_retries})")
-                self._downloaded_bytes = 0  # Reset — can't resume without ranges
                 await asyncio.sleep(delay)
+        raise DownloadError("The server kept refusing the download (HTTP 429, too many requests).")
 
     # ── IDM-Style Work-Stealing Rebalancer ──
 
-    async def _monitor_workers(self, session, tasks):
+    async def _monitor_workers(self, session):
         """IDM-style aggressive work-stealing + throttle detection + stall killing:
         1. When a fast worker finishes, it steals from the largest remaining chunk
         2. Splits slow chunks more aggressively (3x speed ratio instead of 5x)
@@ -867,11 +965,10 @@ class SwarmEngine:
         throttle_warned = False
 
         try:
-            while not self._cancelled:
+            while True:
                 await asyncio.sleep(3.0)
 
                 active = [w for w in self.workers if w.status == "downloading"]
-                completed = [w for w in self.workers if w.status == "completed"]
 
                 if not active:
                     continue
@@ -917,12 +1014,8 @@ class SwarmEngine:
                                 f"({format_speed(w.speed)} < {format_speed(min_speed)})"
                             )
 
-                # Persist overall progress
-                await self.state.update_download_progress(
-                    self.download_id, self._downloaded_bytes
-                )
-
-                if len(self.workers) >= max_total_workers:
+                # Splitting opens one more connection: stay within what the user allowed
+                if len(active) >= self.max_connections or len(self.workers) >= max_total_workers:
                     continue
 
                 if len(active) < 2:
@@ -930,7 +1023,7 @@ class SwarmEngine:
                     if remaining_workers:
                         target = max(remaining_workers, key=lambda w: w.remaining)
                         if target.remaining > 5242880 and target.split_count < max_splits_per_chunk:
-                            await self._split_chunk(session, target, tasks)
+                            self._split_chunk(session, target)
                     continue
 
                 # Find slowest and fastest workers
@@ -946,33 +1039,24 @@ class SwarmEngine:
 
                 if (fastest.speed > 0 and slowest.speed > 0 and
                         fastest.speed / slowest.speed > 3.0):
-                    await self._split_chunk(session, slowest, tasks)
+                    self._split_chunk(session, slowest)
 
         except asyncio.CancelledError:
             pass
 
-    async def _split_chunk(self, session, worker, tasks):
-        """Split a chunk in half and spawn a new worker for the second half."""
+    def _split_chunk(self, session, worker):
+        """Give the second half of a chunk to a new worker.
+
+        Not async on purpose: the end of the old chunk and the new chunk change in one step.
+        The old worker sees its new end on its next read, and the next save stores both.
+        """
         split_point = worker.current_offset + worker.remaining // 2
-        original_end = worker.end
+        new_worker = ChunkWorker(max(w.index for w in self.workers) + 1, split_point, worker.end)
         worker.end = split_point - 1
-        worker.total_size = worker.end - worker.start + 1
         worker.split_count += 1
-
-        new_index = max(w.index for w in self.workers) + 1
-        new_worker = ChunkWorker(new_index, split_point, original_end)
         self.workers.append(new_worker)
-
-        await self.state.create_chunks(
-            self.download_id,
-            [(new_index, split_point, original_end)]
-        )
-
-        new_task = asyncio.create_task(
-            self._download_chunk(session, new_worker)
-        )
-        tasks[new_index] = new_task
-        log.info(f"Work-steal: split chunk {worker.index} -> new chunk {new_index} "
+        self._tasks.add(asyncio.create_task(self._download_chunk(session, new_worker)))
+        log.info(f"Work-steal: split chunk {worker.index} -> new chunk {new_worker.index} "
                  f"({worker.remaining // 1048576}MB + "
                  f"{new_worker.remaining // 1048576}MB)")
 
@@ -980,8 +1064,12 @@ class SwarmEngine:
 
     def _fire_progress(self, percent, speed, eta, error=None):
         try:
+            if eta == float("inf"):  # no speed yet. JSON has no Infinity: the page would drop the message
+                eta = 0
             # Cache active connection count (avoid list comprehension in hot path)
             active = sum(1 for w in self.workers if w.status == "downloading")
+            if not self.workers and self._status == "downloading":
+                active = 1  # single stream
             self._progress_callback({
                 "download_id": self.download_id,
                 "filename": self.filename,
@@ -1002,18 +1090,27 @@ class SwarmEngine:
     # ── Public Control ──
 
     def pause(self):
-        """Pause the download — workers finish current chunk, state saved to DB."""
-        self._cancelled = True
-        self._paused = True
-        for w in self.workers:
-            w.cancel()
+        """Stop and keep the part file, so the download can continue later. Any thread."""
         log.info(f"Pausing download {self.download_id}")
+        self._paused = True
+        self._stop()
 
     def cancel(self):
-        self._cancelled = True
+        """Stop and delete the part file. Any thread."""
         self._paused = False
-        for w in self.workers:
-            w.cancel()
+        self._stop()
+
+    def _stop(self):
+        first, self._cancelled = not self._cancelled, True
+        if first and self._loop:
+
+            def stop():
+                if not self._no_way_back:
+                    self._task.cancel()
+            try:
+                self._loop.call_soon_threadsafe(stop)
+            except RuntimeError:
+                pass  # the loop has closed: the download ended by itself
 
     @property
     def status(self):
@@ -1040,3 +1137,84 @@ class RateLimitError(DownloadError):
     def __init__(self, message, retry_after=None):
         super().__init__(message)
         self.retry_after = retry_after
+
+
+class RemoteChanged(DownloadError):
+    """The server's reply does not belong to the file we started. Start over."""
+
+
+class DiskWriteError(PermanentDownloadError):
+    """The disk refused the data (full, removed, no permission)."""
+
+
+class WebPageError(PermanentDownloadError):
+    """A web page arrived in place of a binary file."""
+
+
+class _Unpacker:
+    """Unpacks a gzip or deflate reply piece by piece."""
+
+    def __init__(self):
+        self._part = zlib.decompressobj(47)  # 47: gzip or zlib, whichever comes
+        self._fed = False
+
+    def feed(self, data):
+        self._fed = True
+        while data:
+            if self._part.eof:  # gzip allows several parts, one after the other
+                self._part = zlib.decompressobj(47)
+            yield self._part.decompress(data, 1 << 20)  # 1 MB at once: a small reply can unpack to gigabytes
+            data = self._part.unused_data or self._part.unconsumed_tail
+
+    def end(self):
+        rest = self._part.flush()
+        if self._fed and not self._part.eof:
+            raise zlib.error("the packed reply ended early")
+        return rest
+
+
+def _parse_content_range(resp):
+    """(start, total) from 'bytes 0-99/1234'. total is None for '/*'. (None, None) if unusable."""
+    m = re.fullmatch(r"bytes\s+(\d+)-\d+/(\d+|\*)", resp.headers.get("Content-Range", "").strip(), re.I)
+    if not m:
+        return None, None
+    return int(m[1]), None if m[2] == "*" else int(m[2])
+
+
+def _covers_whole_file(chunks, file_size):
+    """True if the saved chunks cover 0..file_size-1 with no gap or overlap."""
+    position = 0
+    for c in sorted(chunks, key=lambda c: c["start_byte"]):
+        length = c["end_byte"] - c["start_byte"] + 1
+        if c["start_byte"] != position or not 0 <= c["downloaded_bytes"] <= length:
+            return False
+        position += length
+    return position == file_size
+
+
+def discard_saved_part(download_id):
+    """Forget an unfinished download and delete its part file. Never deletes any other file.
+
+    False if the part file is still there. Its row is then kept, so it can be tried again.
+    """
+    state = StateManager()
+    row = state.get_download_sync(download_id)
+    if row and row["filepath"].endswith(PART_SUFFIX) and not _unlink(row["filepath"]):
+        return False
+    state.delete_download_sync(download_id)
+    return True
+
+
+async def discard_download(download_id):
+    return discard_saved_part(download_id)
+
+
+def _unlink(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        log.warning(f"Could not delete {path}: {e}")
+        return False
+    return True

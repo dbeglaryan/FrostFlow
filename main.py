@@ -1,18 +1,32 @@
+import os
+import sys
+
+if sys.stderr is None:  # the packaged Windows program has no console, and a write to None would end it
+    _folder = os.path.join(os.path.expanduser("~"), ".frostflow")
+    os.makedirs(_folder, exist_ok=True)
+    sys.stdout = sys.stderr = open(os.path.join(_folder, "frostflow.log"), "w", encoding="utf-8", buffering=1)
+
 import eel
 import asyncio
-import hashlib
-import os
+import collections
 import re
-import shutil
 import logging
 import traceback
 import time
 import threading
-from core.engine import SwarmEngine, DownloadError, PermanentDownloadError
-from core.config import Config
-from core.state_manager import StateManager
+from gevent.pywsgi import WSGIServer
+from core import media, window_guard
+from core.config import UI_PREFS, Config
+from core.curl_import import parse_curl
 from core.extractors import is_video_site
-from core.utils import get_category_folder, format_size, auto_organize_path, build_subfolder_from_rule
+from core.jobs import JobService
+from core.media import base_opts, safe_filename
+from core.media_files import clean_stale_workdirs
+from core.version import __version__, system_facts
+from core.runners import CONVERT_ARGS
+from core.scheduler import DownloadScheduler
+from core.utils import (format_size, auto_organize_path, build_subfolder_from_rule,
+                        host_port, redact_log_record, strip_login)
 
 # ── Logging ──
 logging.basicConfig(
@@ -20,31 +34,151 @@ logging.basicConfig(
     format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
     datefmt="%H:%M:%S",
 )
+for _handler in logging.getLogger().handlers:
+    _handler.addFilter(redact_log_record)
+logging.getLogger("geventwebsocket").setLevel(logging.WARNING)  # one line for every file of the page
 log = logging.getLogger("frostflow.main")
 
 # ── Globals ──
-eel.init("web")
+eel.init(os.path.join(os.path.dirname(os.path.abspath(__file__)), "web"))
+window_guard.install()
+# Without a name, the server of Eel looks up the name of the computer before the first page. That can take half a minute on a Mac
+WSGIServer.base_env["SERVER_NAME"] = "127.0.0.1"
 cfg = Config().load()
 
-# Registry of active download engines for pause/resume/cancel
-_active_engines = {}  # download_id -> {"engine": SwarmEngine, "type": "swarm"|"ytdlp", ...}
+media.ALLOW_BROWSER_COOKIES = True  # the window may, if the user turned it on in Settings
+
+_service = None  # JobService, made on first use
+
+
+def service():
+    """The one job service of this process."""
+    global _service
+    if _service is None:
+        _service = JobService(on_change=_job_changed, on_completed=_job_hooks)
+    return _service
+
+
+# ── Page bridge ──
+
+class _PageBridge:
+    """Call page functions from any thread.
+
+    Eel may only be used on the thread that runs its event loop. Calls made here
+    are queued, and _pump_page() sends them from that loop in the same order.
+    Written like a direct call, ui.show_error("text")(), but it never waits.
+    """
+
+    def __init__(self):
+        self._calls = collections.deque()
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        def call(*args):
+            self._calls.append((name, args))
+            return lambda *callbacks: None
+        return call
+
+
+ui = _PageBridge()
+
+
+def _in_thread(fn, *args):
+    """Run blocking work that is not a job (lookups, scans) off the event loop."""
+    threading.Thread(target=fn, args=args, daemon=True).start()
+
+
+def _send_to_page(name, args):
+    if not eel._websockets:
+        return  # no page is open. The next one asks for everything it shows
+    try:
+        # Passing callbacks keeps Eel from waiting up to 10 s for the page to answer
+        getattr(eel, name)(*args)(lambda *_: None, lambda *_: None)
+    except Exception as e:
+        log.debug(f"Page call {name} failed: {e}")
+
+
+def _pump_page():
+    """Greenlet: drain the bridge, and send the newest progress of running jobs."""
+    sent, next_progress, next_adopt = {}, 0, time.monotonic() + 5
+    while True:
+        while ui._calls:
+            _send_to_page(*ui._calls.popleft())
+        if time.monotonic() >= next_progress:
+            next_progress = time.monotonic() + 0.3
+            for job in service().jobs():
+                progress = job.progress
+                if job.status != "running" or not progress or sent.get(job.id) is progress:
+                    continue
+                sent[job.id] = progress
+                card = (progress.get("filename") or job.title, progress.get("file_size", 0))
+                if sent.get((job.id, "card")) != card:
+                    sent[job.id, "card"] = card
+                    _send_to_page("add_download_card", _card(job, *card))
+                _send_to_page("update_progress", (progress,))
+        if time.monotonic() >= next_adopt:
+            next_adopt = time.monotonic() + 5
+            try:
+                service().adopt()
+                if not _scheduler().is_running and _scheduler().start(_run_scheduled):
+                    get_scheduled_downloads()  # an earlier window has closed, take over
+            except Exception as e:  # an error here would stop every update of the page
+                log.warning(f"Could not look for jobs of closed windows: {e}")
+        eel.sleep(0.05)
+
+
+def _card(job, title=None, size=0):
+    return job.id, title or job.title, job.shown_url, size, job.can_pause
+
+
+def _job_changed(job):
+    """Turn a job status into the page call that shows it. Any thread."""
+    if job.status == "queued":
+        ui.add_download_card(*_card(job))()
+        ui.download_queued(job.id)()
+    elif job.status == "running":
+        ui.download_running(job.id)()
+        ui.update_progress({
+            "download_id": job.id, "percent": 0, "speed_formatted": "Starting...",
+            "eta_formatted": "--:--", "status": "downloading", "connections": 0})()
+    elif job.status == "completed":
+        done = job.result
+        ui.download_completed(job.id, done.get("filename", job.title), done.get("hash"), done.get("size", 0))()
+        if done.get("warning"):
+            ui.show_error(done["warning"])()
+    elif job.status == "failed":
+        ui.download_error(job.id, job.error or "Unknown error", job.error_kind)()
+    elif job.status == "cancelled":
+        ui.download_cancelled(job.id)()
+    else:  # paused, interrupted
+        ui.add_download_card(*_card(job))()
+        if job.progress:
+            ui.update_progress({**job.progress, "status": job.status})()
+        ui.download_paused(job.id)()
+        if job.error:
+            ui.show_error(job.error)()
+
+
+def _job_hooks(job):
+    """The user's commands and webhook, once for each finished file."""
+    if job.kind == "convert":
+        return
+    seconds = job.result["duration"]
+    for path in job.result.get("files", []):
+        size = os.path.getsize(path) if os.path.exists(path) else 0
+        _run_post_hooks(path, job.shown_url, job.result.get("hash"), size, size / max(seconds, 0.001), seconds)
 
 
 # ── Helpers ──
 
-# Semaphore to limit concurrent batch downloads (prevents DB lock storms)
-_batch_semaphore = threading.Semaphore(5)
-
-
-def _make_dl_id(url):
-    return hashlib.sha256(f"{url}:{time.time()}".encode()).hexdigest()[:16]
-
-
-def _safe_filename(title, ext):
-    safe = re.sub(r'[<>:"/\\|?*]', "_", title or "video")
-    if len(safe) > 180:
-        safe = safe[:180]
-    return f"{safe}.{ext or 'mp4'}"
+def _find_download(download_id):
+    """Path of a finished download, or None if the file is not there."""
+    row = service().state.get_download_sync(download_id)
+    if row and row["status"] == "completed" and os.path.isfile(row["filepath"]):
+        return row["filepath"]
+    return None
 
 
 def _normalize_url(url):
@@ -64,6 +198,7 @@ def _run_post_hooks(filepath, url, file_hash=None, file_size=0, speed=0, duratio
     import fnmatch, subprocess, shlex
     from urllib.parse import urlparse
 
+    url = strip_login(url or "")
     filename = os.path.basename(filepath) if filepath else ""
 
     # Post-download shell hooks
@@ -128,29 +263,6 @@ def _run_post_hooks(filepath, url, file_hash=None, file_size=0, speed=0, duratio
             log.warning(f"Webhook failed: {e}")
 
 
-# ── Hash Verification ──
-
-_expected_hashes = {}  # download_id -> expected_hash_string
-
-
-@eel.expose
-def set_expected_hash(download_id, expected_hash):
-    """Set expected hash for verification after download."""
-    _expected_hashes[download_id] = expected_hash.strip().lower()
-    log.info(f"Hash verification set for {download_id}: {expected_hash[:16]}...")
-
-
-@eel.expose
-def verify_hash(download_id, actual_hash):
-    """Verify a download's hash against expected."""
-    expected = _expected_hashes.pop(download_id, None)
-    if not expected or not actual_hash:
-        return
-    actual = actual_hash.strip().lower()
-    match = actual == expected or actual.startswith(expected) or expected.startswith(actual)
-    eel.hash_verification_result(download_id, match, expected, actual)()
-
-
 # ── Eel Exposed Functions ──
 
 _AUTH_REQUIRED_SITES = {
@@ -198,19 +310,6 @@ def _get_auth_site_name(url):
     return None
 
 
-def _get_ydl_cookie_opts():
-    """Build yt-dlp cookie options (shared across all extraction functions)."""
-    opts = {}
-    if cfg.get("use_browser_cookies", True):
-        browser = _detect_browser_for_cookies()
-        if browser:
-            opts["cookiesfrombrowser"] = (browser,)
-    cookie_file = cfg.get("cookie_file")
-    if cookie_file and os.path.exists(cookie_file) and "cookiesfrombrowser" not in opts:
-        opts["cookiefile"] = cookie_file
-    return opts
-
-
 _subtitle_prefs = {"enabled": False, "lang": "en", "auto": True}
 
 
@@ -222,6 +321,55 @@ def set_subtitle_prefs(enabled, lang="en", auto_generated=True):
     log.info(f"Subtitle prefs: enabled={enabled}, lang={lang}, auto={auto_generated}")
 
 
+def _start_direct(url, headers=None, filename=None, dest=None, categorise=True, proxy=None):
+    return service().submit("direct", url, {
+        "dest": dest or cfg.get("download_dir"),
+        "filename": filename or None,
+        "headers": headers or {},
+        "proxy": proxy,
+        "connections": cfg.get("max_connections_per_download", 32),
+        "categorise": categorise and bool(cfg.get("auto_categorize")),
+    }, title=filename or "")
+
+
+def _start_video(url, format_id, muted=False, title="", dest=None):
+    return service().submit("video", url, {
+        "dest": dest or cfg.get("download_dir"),
+        "format": format_id,
+        "muted": muted,
+        "subs": dict(_subtitle_prefs),  # as chosen now, not when the job gets its turn
+        "categorise": bool(cfg.get("auto_categorize")),
+    }, title=title)
+
+
+def _start_audio(url, codec, title=""):
+    return service().submit("audio", url, {
+        "dest": cfg.get("download_dir"), "format": codec, "categorise": bool(cfg.get("auto_categorize")),
+    }, title=title or "Extracting audio...")
+
+
+def _start_transcript(url, lang, output, title=""):
+    return service().submit("transcript", url, {
+        "dest": cfg.get("download_dir"), "lang": lang, "output": output,
+    }, title=title or "Downloading transcript...")
+
+
+def _start_unattended(url, dest=None, naming_rule=""):
+    """Start without asking anything: scheduled and clipboard downloads.
+
+    There may be nobody to answer a quality picker, so video links use the best
+    quality. Safe from any thread.
+    """
+    if _is_youtube_playlist(url):
+        raise ValueError("Playlists need a selection and cannot start on their own")
+    if naming_rule:
+        dest = os.path.join(dest or cfg.get("download_dir"),
+                            build_subfolder_from_rule(url, naming_rule))
+    if _is_social_media(url) or is_video_site(url):
+        return _start_video(url, "best", dest=dest)
+    return _start_direct(url, dest=dest)
+
+
 @eel.expose
 def trigger_download(url, headers=None):
     """User pasted URL(s) and clicked download — routes to the right handler."""
@@ -231,8 +379,8 @@ def trigger_download(url, headers=None):
 
     custom_headers = headers or {}
 
-    # Split on commas, newlines
-    urls = re.split(r'[,\n\r]+', url)
+    # Several links: one per line, or separated by commas. A link may hold a comma itself.
+    urls = re.split(r'[\n\r]+|,\s+|,(?=[a-zA-Z][\w+.-]*://)', url)
     urls = [_normalize_url(u) for u in urls if u.strip()]
     urls = [u for u in urls if u.startswith(("http://", "https://", "ftp://"))]
 
@@ -248,169 +396,88 @@ def trigger_download(url, headers=None):
 
         if _is_youtube_playlist(single_url):
             # YouTube playlist — load all videos for selection
-            eel.spawn(_extract_playlist, single_url)
+            _in_thread(_extract_playlist, single_url)
         elif _is_social_media(single_url):
-            # Social media — skip picker, download best quality immediately
-            dl_id = _make_dl_id(single_url)
-            eel.add_download_card(dl_id, "Downloading...", single_url, 0)()
-            eel.spawn(_run_video_download, single_url, dl_id, "best")
+            # Social media — show quick-action picker (video or audio)
+            ui.show_social_action_picker(single_url)()
         elif is_video_site(single_url):
             # YouTube / Vimeo / etc — show quality picker
-            eel.spawn(_extract_formats, single_url)
+            _in_thread(_lookup_formats, single_url)
         else:
-            # Direct file download
-            dl_id = _make_dl_id(single_url)
-            short_name = single_url.split("/")[-1].split("?")[0][:60] or single_url[:60]
-            eel.add_download_card(dl_id, short_name, single_url, 0)()
-            eel.spawn(_run_swarm_download, single_url, dl_id, None, custom_headers)
+            # Direct file download. With several links, the headers are for the first site only.
+            same_site = host_port(single_url) == host_port(urls[0])
+            _start_direct(single_url, custom_headers if same_site else {})
 
 
 @eel.expose
 def start_video_download(url, format_id):
-    """User selected a quality from the picker — start the download."""
+    """User selected a quality from the picker, start the download."""
     log.info(f"Video download: {url} format={format_id}")
-    dl_id = _make_dl_id(url)
-
-    # Check if this is a muted download request
     if format_id.endswith("_muted"):
-        actual_format = format_id.replace("_muted", "")
-        eel.spawn(_run_video_download_muted, url, dl_id, actual_format)
+        _start_video(url, format_id.replace("_muted", ""), muted=True)
     else:
-        eel.spawn(_run_video_download, url, dl_id, format_id)
+        _start_video(url, format_id)
 
 
-def _run_video_download_muted(url, dl_id, format_id):
-    """Download video without audio (muted version)."""
-    import yt_dlp
+@eel.expose
+def social_download_video(url):
+    """User chose 'Download Video' from the social media action picker."""
+    url = _normalize_url(url)
+    if url:
+        _start_video(url, "best", title="Downloading...")
 
-    try:
-        # Map quality presets to video-only format strings
-        video_only_map = {
-            "bestvideo+bestaudio/best": "bestvideo/best",
-            "best": "bestvideo/best",
-            "1080": "bestvideo[height<=1080]/best[height<=1080]",
-            "720": "bestvideo[height<=720]/best[height<=720]",
-            "480": "bestvideo[height<=480]/best[height<=480]",
-        }
-        video_format = video_only_map.get(format_id, f"bestvideo[height<={format_id}]" if format_id.isdigit() else "bestvideo/best")
-
-        dest_folder = cfg.get("download_dir")
-        eel.update_progress({
-            "download_id": dl_id, "percent": 0,
-            "speed_formatted": "Downloading muted...", "eta_formatted": "",
-            "status": "downloading", "connections": 0,
-        })()
-
-        def progress_hook(d):
-            try:
-                if d["status"] == "downloading":
-                    total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-                    downloaded = d.get("downloaded_bytes", 0)
-                    speed = d.get("speed") or 0
-                    eta = d.get("eta") or 0
-                    percent = (downloaded / total * 100) if total > 0 else 0
-                    speed_str = f"{speed / 1048576:.1f} MB/s" if speed > 1048576 else f"{speed / 1024:.0f} KB/s" if speed > 0 else "..."
-                    eel.update_progress({
-                        "download_id": dl_id, "percent": round(percent, 1),
-                        "speed_formatted": speed_str, "eta_formatted": f"{int(eta)}s" if eta else "--:--",
-                        "status": "downloading", "connections": 0,
-                    })()
-                elif d["status"] == "finished":
-                    eel.update_progress({
-                        "download_id": dl_id, "percent": 99,
-                        "speed_formatted": "Processing...", "eta_formatted": "",
-                        "status": "downloading", "connections": 0,
-                    })()
-            except Exception:
-                pass
-
-        ydl_opts = {
-            "format": video_format,
-            "outtmpl": os.path.join(dest_folder, "%(title)s_muted.%(ext)s"),
-            "quiet": True, "no_warnings": True,
-            "progress_hooks": [progress_hook],
-            "noplaylist": True,
-            "postprocessor_args": {"ffmpeg": ["-an"]},  # strip audio
-            **_get_ydl_cookie_opts(),
-        }
-
-        import io, sys
-        old_stderr = sys.stderr
-        sys.stderr = io.StringIO()
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                filename = ydl.prepare_filename(info) if info else "video_muted"
-        finally:
-            sys.stderr = old_stderr
-
-        display = os.path.basename(filename) if filename else "video_muted"
-        eel.download_completed(dl_id, display)()
-        log.info(f"Muted download completed: {display}")
-
-        # Post-download hooks (non-blocking)
-        _filepath = filename if filename and os.path.isabs(filename) else os.path.join(dest_folder, display)
-        threading.Thread(target=_run_post_hooks, args=(_filepath, url), daemon=True).start()
-
-    except Exception as e:
-        log.error(f"Muted download failed: {e}")
-        eel.download_error(dl_id, str(e))()
-
-
-# ── Playlist Extraction ──
 
 def _extract_playlist(url):
-    """Extract all videos from a YouTube playlist and send to UI for selection."""
+    """Extract all videos from a YouTube playlist and send to UI for selection.
+
+    Runs on its own thread (_in_thread). A second thread only counts seconds, so
+    a long playlist shows that it is still loading.
+    """
+    ui.playlist_loading("Reading the list of videos", url)()
+
+    result = {"videos": None, "title": "Playlist", "error": None, "expected": 0}
+    done = threading.Event()
+
+    def show_elapsed():
+        secs = 0
+        while not done.wait(1):
+            secs += 1
+            if secs >= 3:
+                ui.playlist_loading(f"Reading a long list of videos, {secs} s so far", url)()
+
+    _in_thread(show_elapsed)
     import yt_dlp
-    import io, sys
 
     try:
-        eel.show_format_picker("", "Loading playlist...", "", 0, [])()
-
         ydl_opts = {
-            "quiet": True,
-            "no_warnings": True,
             "extract_flat": "in_playlist",  # Fast flat extraction within playlist
             "noplaylist": False,             # Allow playlist extraction
-            **_get_ydl_cookie_opts(),
+            "ignoreerrors": True,            # skip unavailable entries, keep the rest
+            "socket_timeout": 30,            # don't hang forever on a stuck request
+            "retries": 5,
+            "extractor_retries": 3,
+            **base_opts(),
         }
 
-        old_stderr = sys.stderr
-        sys.stderr = io.StringIO()
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-        finally:
-            sys.stderr = old_stderr
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
 
         if not info:
-            eel.show_error("Failed to load playlist")()
-            return
-
-        # Close the format picker that we used as loading indicator
-        eel.close_format_picker()()
+            return ui.playlist_error("The playlist could not be read.", url)()
 
         playlist_title = info.get("title", "Playlist")
 
-        # entries can be a generator/LazyList — always materialize to a real list
+        # entries can be a generator/LazyList — always materialize to a real
+        # list (this is what actually drives the paginated network fetches).
         raw_entries = info.get("entries")
-        if raw_entries is None:
-            entries = []
-        else:
-            # Force full materialization (generators exhaust on first iteration)
-            entries = list(raw_entries)
+        entries = list(raw_entries) if raw_entries is not None else []
 
         # If still empty, try nested playlist structure (playlist of playlists)
         if not entries and info.get("_type") == "playlist" and info.get("url"):
             log.info("Retrying playlist extraction with full mode...")
             ydl_opts["extract_flat"] = False
-            old_stderr = sys.stderr
-            sys.stderr = io.StringIO()
-            try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    info = ydl.extract_info(url, download=False)
-            finally:
-                sys.stderr = old_stderr
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
             if info:
                 playlist_title = info.get("title", playlist_title)
                 raw_entries = info.get("entries")
@@ -436,12 +503,40 @@ def _extract_playlist(url):
                 "index": i + 1,
             })
 
-        log.info(f"Playlist loaded: {playlist_title} — {len(videos)} videos")
-        eel.show_playlist(playlist_title, videos)()
+        result["title"] = playlist_title
+        result["videos"] = videos
+        # yt-dlp's own idea of the total, used to detect silent truncation
+        # (e.g. an outdated yt-dlp that stops paginating at 100).
+        result["expected"] = info.get("playlist_count") or 0
 
     except Exception as e:
+        result["error"] = str(e)
         log.error(f"Playlist extraction failed: {e}\n{traceback.format_exc()}")
-        eel.show_error(f"Playlist load failed: {e}")()
+    finally:
+        done.set()
+
+    if result["error"]:
+        ui.playlist_error(f"The playlist could not be read: {result['error']}", url)()
+        return
+
+    videos = result["videos"] or []
+    if not videos:
+        ui.playlist_error("There are no videos in this playlist.", url)()
+        return
+
+    log.info(f"Playlist loaded: {result['title']} — {len(videos)} videos")
+    ui.show_playlist(result["title"], videos, url)()
+
+    # Detect silent truncation (e.g. an outdated yt-dlp that stops at 100 items).
+    # A handful missing is normal (unavailable/deleted videos with ignoreerrors),
+    # so only warn when a large fraction is missing.
+    expected = result.get("expected") or 0
+    if expected and len(videos) < expected * 0.9:
+        log.warning(f"Playlist truncated: got {len(videos)} of {expected}")
+        ui.show_error(
+            f"This playlist has {expected} videos, but only {len(videos)} could be listed. "
+            "A newer version of yt-dlp may list all of them."
+        )()
 
 
 @eel.expose
@@ -474,50 +569,70 @@ def download_playlist(videos, quality="720", muted=False):
         if not url:
             continue
 
+        if quality == "audio":
+            # "Audio Only" → produce a real audio file (MP3), the same as the
+            # standalone Extract Audio feature. Downloading the raw "bestaudio"
+            # stream instead would leave a .webm/.m4a that opens in a video
+            # player rather than the audio track the user asked for.
+            short_name = safe_filename(title, "mp3") if title else url[:60]
+            _start_audio(url, "mp3", title=short_name)
+            continue
+
         # Download with audio
-        dl_id = _make_dl_id(url)
-        short_name = _safe_filename(title, "mp4") if title else url[:60]
-        eel.add_download_card(dl_id, short_name, url, 0)()
-        eel.spawn(_run_video_download, url, dl_id, format_id)
+        short_name = safe_filename(title, "mp4") if title else url[:60]
+        _start_video(url, format_id, title=short_name)
 
         # Also download muted version if requested
-        if muted and quality != "audio":
-            dl_id_muted = _make_dl_id(url + "_muted")
-            eel.add_download_card(dl_id_muted, f"{short_name} (muted)", url, 0)()
-            eel.spawn(_run_video_download_muted, url, dl_id_muted, quality)
+        if muted:
+            _start_video(url, quality, muted=True, title=f"{short_name} (muted)")
 
 
-# ── Format Extraction (runs in eel.spawn thread) ──
+@eel.expose
+def download_playlist_transcripts(videos, lang="en", output_format="srt"):
+    """Download transcripts for selected playlist videos."""
+    if not videos:
+        return
+    log.info(f"Playlist transcript download: {len(videos)} videos, lang={lang}, format={output_format}")
+    for v in videos:
+        url = v.get("url")
+        if not url:
+            continue
+        title = v.get("title", "video")
+        _start_transcript(url, lang, output_format, title=f"{title[:50]} (transcript)")
+
+
+# ── Format Extraction (runs on its own thread) ──
+
+_lookup_slots = threading.Semaphore(4)
+
+
+def _lookup_formats(url):
+    """A pasted list of 100 links must not start 100 lookups at once."""
+    with _lookup_slots:
+        _extract_formats(url)
+
 
 def _extract_formats(url):
     """Extract available formats for YouTube/Vimeo and show simplified quality picker."""
     import yt_dlp
-    import io, sys
 
     try:
         ydl_opts = {
-            "quiet": True,
-            "no_warnings": True,
             "noplaylist": True,
-            **_get_ydl_cookie_opts(),
+            **base_opts(),
         }
 
-        old_stderr = sys.stderr
-        sys.stderr = io.StringIO()
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-        finally:
-            sys.stderr = old_stderr
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
 
         if not info:
             site_name = _get_auth_site_name(url)
             if site_name:
-                eel.show_error(
+                ui.show_error(
                     f"{site_name} requires login. Set a cookies.txt file in Settings."
                 )()
             else:
-                eel.show_error("Failed to extract video info")()
+                ui.show_error("Failed to extract video info")()
             return
 
         title = info.get("title", "Unknown")
@@ -622,7 +737,7 @@ def _extract_formats(url):
             "note": "Audio only, no video",
         })
 
-        eel.show_format_picker(url, title, thumbnail, duration, formats)()
+        ui.show_format_picker(url, title, thumbnail, duration, formats)()
 
     except Exception as e:
         log.error(f"Format extraction failed: {e}\n{traceback.format_exc()}")
@@ -630,555 +745,62 @@ def _extract_formats(url):
 
         site_name = _get_auth_site_name(url)
         if site_name and any(kw in error_str for kw in ["login", "sign in", "cookie", "private", "403", "401", "not available"]):
-            eel.show_error(
+            ui.show_error(
                 f"{site_name} requires login. Set a cookies.txt in Settings."
             )()
             return
 
         # Fall back to direct download
-        dl_id = _make_dl_id(url)
-        eel.add_download_card(dl_id, url[:60], url, 0)()
-        eel.spawn(_run_video_download, url, dl_id, "best")
+        _start_video(url, "best")
 
 
-# ── Turbo Downloader Detection ──
+# ── Job controls ──
 
-def _detect_aria2c():
-    """Check if aria2c is available on the system."""
-    if shutil.which("aria2c"):
-        return True
-    # Check common install locations on Windows
-    import sys, glob
-    if sys.platform == "win32":
-        winget_pattern = os.path.expanduser(
-            "~/AppData/Local/Microsoft/WinGet/Packages/aria2*/*/aria2c.exe"
-        )
-        for pattern in [winget_pattern]:
-            matches = glob.glob(pattern)
-            if matches:
-                # Add to PATH for this process so yt-dlp can find it
-                aria2c_dir = os.path.dirname(matches[0])
-                if aria2c_dir not in os.environ.get("PATH", ""):
-                    os.environ["PATH"] = aria2c_dir + os.pathsep + os.environ.get("PATH", "")
-                    log.info(f"Added aria2c to PATH: {aria2c_dir}")
-                return True
-        choco_path = os.path.join(os.environ.get("ProgramData", "C:\\ProgramData"), "chocolatey", "bin", "aria2c.exe")
-        if os.path.exists(choco_path):
-            return True
-    return False
+@eel.expose
+def pause_download(download_id):
+    """Pause a waiting or running job. The page is told once it has stopped."""
+    if not service().pause(download_id):
+        job = service().get(download_id)
+        if job and not job.can_pause:
+            ui.show_error("Video and audio downloads cannot be paused. Use Cancel to stop.")()
+        if job:
+            _job_changed(job)  # the card already says "Pausing...", so show how it really is
 
 
-_cookie_cache = {"browser": None, "checked": False}
+@eel.expose
+def resume_download(download_id, allow_web_page=False):
+    """Continue or retry a job by id, with its original link, headers, format and folder."""
+    changes = {"allow_web_page": True} if allow_web_page else {}
+    ok = service().resume(download_id, **changes)
+    log.info(f"Resume requested: {download_id} -> {ok}")
+    if service().get(download_id) is None:
+        ui.show_error("This download is no longer known. Add the link again.")()
 
 
-def _detect_browser_for_cookies():
-    """Find a browser whose cookies are actually accessible (not locked).
-    Returns browser name or None if no browser cookies are available.
+@eel.expose
+def cancel_download(download_id):
+    """Cancel a job and delete its partial file. The page is told once that is done."""
+    log.info(f"Cancel requested: {download_id}")
+    service().cancel(download_id)
 
-    IMPORTANT: Chrome cookies are locked when Chrome is running (which it always is
-    since eel uses Chrome for the GUI). We try Edge first, then other browsers,
-    and skip Chrome entirely to avoid error spam.
-    """
-    # Cache result — no need to probe on every download
-    if _cookie_cache["checked"]:
-        return _cookie_cache["browser"]
 
-    import yt_dlp
-    import io
-    import sys
+@eel.expose
+def remove_download(download_id):
+    """Take an ended job off the list. A finished file is kept."""
+    return service().remove(download_id)
 
-    # Edge first (most likely available + not locked by eel), then others.
-    # Chrome LAST because eel locks it.
-    browsers = ["edge", "brave", "firefox", "vivaldi", "opera", "chromium", "chrome"]
 
-    # Suppress stderr during cookie probing — yt-dlp prints ERROR lines
-    # even with quiet=True when cookie DBs are missing/locked
-    old_stderr = sys.stderr
-    sys.stderr = io.StringIO()
-
-    try:
-        for browser in browsers:
-            try:
-                test_opts = {
-                    "quiet": True,
-                    "no_warnings": True,
-                    "cookiesfrombrowser": (browser,),
-                }
-                with yt_dlp.YoutubeDL(test_opts) as ydl:
-                    _ = ydl.cookiejar
-                log.info(f"Cookie access OK: {browser}")
-                _cookie_cache["browser"] = browser
-                _cookie_cache["checked"] = True
-                return browser
-            except Exception:
-                continue
-
-        log.info("No browser cookies accessible — proceeding without cookies")
-        _cookie_cache["browser"] = None
-        _cookie_cache["checked"] = True
-        return None
-    finally:
-        sys.stderr = old_stderr
-
-
-def _build_turbo_opts(format_id, dest_folder, progress_hook):
-    """Build yt-dlp options with every speed optimization available.
-
-    NOTE: aria2c is NOT used as external downloader because it bypasses
-    yt-dlp's progress hooks, making the UI show 0% the entire download.
-    Instead we use yt-dlp's native concurrent fragment downloader with
-    16 threads — fast AND shows progress in the UI.
-    """
-    n_frags = cfg.get("concurrent_fragments", 16)
-    chunk_size = cfg.get("http_chunk_size", 10485760)
-    throttled = cfg.get("throttled_rate", 100000)
-
-    ydl_opts = {
-        "format": format_id,
-        "outtmpl": os.path.join(dest_folder, "%(title)s.%(ext)s"),
-        "quiet": True,
-        "no_warnings": True,
-        "progress_hooks": [progress_hook],
-        "noplaylist": True,
-        "retries": 10,
-        "fragment_retries": 10,
-        "noprogress": False,
-        "continuedl": False,
-
-        # ── TURBO: 16 parallel fragment threads (doubled from 8) ──
-        "concurrent_fragment_count": n_frags,
-
-        # ── TURBO: 10MB chunks — YouTube's anti-throttle sweet spot ──
-        "http_chunk_size": chunk_size,
-
-        # ── TURBO: Auto re-extract if throttled below 100KB/s ──
-        "throttled_rate": throttled,
-
-        # ── TURBO: Buffer more data before writing ──
-        "buffersize": 1048576,  # 1MB read buffer
-
-        # ── Network optimization ──
-        "socket_timeout": 30,
-        "source_address": "0.0.0.0",  # bind to all interfaces
-    }
-
-    log.info(f"TURBO: yt-dlp native ({n_frags} concurrent fragments, 10MB chunks)")
-
-    # ── TURBO: Use browser cookies for auth + higher rate limits ──
-    if cfg.get("use_browser_cookies", True):
-        browser = _detect_browser_for_cookies()
-        if browser:
-            ydl_opts["cookiesfrombrowser"] = (browser,)
-            log.info(f"TURBO: using cookies from {browser}")
-
-    # ── Cookie file fallback (for Instagram, Twitter, etc.) ──
-    cookie_file = cfg.get("cookie_file")
-    if cookie_file and os.path.exists(cookie_file) and "cookiesfrombrowser" not in ydl_opts:
-        ydl_opts["cookiefile"] = cookie_file
-        log.info(f"TURBO: using cookie file {cookie_file}")
-
-    return ydl_opts
-
-
-# ── Video Download (TURBO MODE) ──
-
-def _run_video_download(url, dl_id, format_id):
-    """Download video using yt-dlp TURBO MODE:
-    - Parallel fragment downloading (N=8 threads)
-    - 10MB chunk sizing (YouTube anti-throttle sweet spot)
-    - Auto speed re-extraction if throttled
-    - aria2c multi-connection per fragment (if installed)
-    - Browser cookie auth for higher rate limits
-    """
-    import yt_dlp
-
-    try:
-        # Show card immediately
-        eel.update_progress({
-            "download_id": dl_id,
-            "percent": 0,
-            "speed_formatted": "TURBO: Initializing...",
-            "eta_formatted": "",
-            "status": "downloading",
-            "connections": 0,
-        })()
-
-        final_filename = None
-        final_filesize = 0
-        start_time = time.time()
-        peak_speed = 0
-        cancel_event = threading.Event()
-        _active_engines[dl_id] = {"cancel_event": cancel_event, "type": "ytdlp"}
-
-        def progress_hook(d):
-            nonlocal final_filename, final_filesize, peak_speed
-            if cancel_event.is_set():
-                raise Exception("Cancelled")
-            try:
-                if d["status"] == "downloading":
-                    total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-                    downloaded = d.get("downloaded_bytes", 0)
-                    speed = d.get("speed") or 0
-                    eta = d.get("eta") or 0
-                    percent = (downloaded / total * 100) if total > 0 else 0
-                    final_filesize = total
-
-                    # Track peak speed
-                    if speed > peak_speed:
-                        peak_speed = speed
-
-                    if speed > 1048576:
-                        speed_str = f"{speed / 1048576:.1f} MB/s"
-                    elif speed > 1024:
-                        speed_str = f"{speed / 1024:.0f} KB/s"
-                    elif speed > 0:
-                        speed_str = f"{speed:.0f} B/s"
-                    else:
-                        speed_str = "..."
-
-                    if eta and eta > 0:
-                        if eta >= 3600:
-                            h, rem = divmod(int(eta), 3600)
-                            m, s = divmod(rem, 60)
-                            eta_str = f"{h}h {m}m"
-                        elif eta >= 60:
-                            m, s = divmod(int(eta), 60)
-                            eta_str = f"{m}m {s}s"
-                        else:
-                            eta_str = f"{int(eta)}s"
-                    else:
-                        eta_str = "--:--"
-
-                    # Fragment info
-                    frag_idx = d.get("fragment_index", 0)
-                    frag_count = d.get("fragment_count", 0)
-                    n_frags = cfg.get("concurrent_fragments", 8)
-
-                    eel.update_progress({
-                        "download_id": dl_id,
-                        "percent": round(percent, 1),
-                        "speed": speed,
-                        "speed_formatted": speed_str,
-                        "eta_formatted": eta_str,
-                        "status": "downloading",
-                        "downloaded": downloaded,
-                        "file_size": total,
-                        "connections": n_frags if frag_count else 1,
-                    })()
-
-                elif d["status"] == "finished":
-                    final_filename = d.get("filename")
-                    elapsed = time.time() - start_time
-                    eel.update_progress({
-                        "download_id": dl_id,
-                        "percent": 99,
-                        "speed": 0,
-                        "speed_formatted": "Merging streams...",
-                        "eta_formatted": "",
-                        "status": "downloading",
-                        "connections": 0,
-                    })()
-
-            except Exception as e:
-                log.warning(f"Progress hook error: {e}")
-
-        dest_folder = cfg.get("download_dir")
-
-        # First extract info to get filename for the card
-        extract_opts = {
-            "format": format_id,
-            "quiet": True,
-            "no_warnings": True,
-            "noplaylist": True,
-        }
-
-        # Use cookies during extraction too (for age-restricted / members content)
-        if cfg.get("use_browser_cookies", True):
-            browser = _detect_browser_for_cookies()
-            if browser:
-                extract_opts["cookiesfrombrowser"] = (browser,)
-
-        info = None
-        try:
-            with yt_dlp.YoutubeDL(extract_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-        except Exception as e:
-            if "cookie" in str(e).lower():
-                # Cookie loading failed — retry without cookies
-                log.warning(f"Cookie error during extraction, retrying without cookies: {e}")
-                extract_opts.pop("cookiesfrombrowser", None)
-                with yt_dlp.YoutubeDL(extract_opts) as ydl:
-                    info = ydl.extract_info(url, download=False)
-            else:
-                raise
-
-        if info:
-            title = info.get("title", "video")
-            ext = info.get("ext", "mp4")
-            filename = _safe_filename(title, ext)
-            filesize = info.get("filesize") or info.get("filesize_approx") or 0
-            eel.add_download_card(dl_id, filename, url, filesize)()
-        else:
-            eel.add_download_card(dl_id, "Video", url, 0)()
-
-        # Clean up stale partial files from previous attempts
-        if info:
-            expected_path = os.path.join(dest_folder, _safe_filename(title, ext))
-            for suffix in [".part", ".ytdl", ".temp"]:
-                stale = expected_path + suffix
-                if os.path.exists(stale):
-                    try:
-                        os.remove(stale)
-                        log.info(f"Cleaned up stale file: {stale}")
-                    except OSError:
-                        pass
-
-        # Build turbo download options
-        ydl_opts = _build_turbo_opts(format_id, dest_folder, progress_hook)
-
-        # Apply subtitle preferences if enabled
-        if _subtitle_prefs.get("enabled"):
-            ydl_opts["writesubtitles"] = True
-            ydl_opts["writeautomaticsub"] = _subtitle_prefs.get("auto", True)
-            ydl_opts["subtitleslangs"] = [_subtitle_prefs.get("lang", "en")]
-            ydl_opts["subtitlesformat"] = "srt/vtt/best"
-
-        n_frags = cfg.get("concurrent_fragments", 16)
-        log.info(f"TURBO downloading: format={format_id} | "
-                 f"frags={n_frags} | chunk=10MB")
-
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                ydl.download([url])
-        except Exception as e:
-            if "cookie" in str(e).lower() and "cookiesfrombrowser" in ydl_opts:
-                # Cookie loading failed mid-download — retry without cookies
-                log.warning(f"Cookie error during download, retrying without cookies: {e}")
-                ydl_opts.pop("cookiesfrombrowser", None)
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    ydl.download([url])
-            else:
-                raise
-
-        elapsed = time.time() - start_time
-        avg_speed = final_filesize / max(elapsed, 0.001) if final_filesize else 0
-
-        display_name = os.path.basename(final_filename) if final_filename else (filename if info else "Video")
-        eel.download_completed(dl_id, display_name)()
-
-        # Post-download hooks (non-blocking)
-        _hook_path = final_filename or os.path.join(dest_folder, display_name)
-        threading.Thread(target=_run_post_hooks, args=(_hook_path, url, None, final_filesize, avg_speed, elapsed), daemon=True).start()
-
-        if avg_speed > 1048576:
-            speed_summary = f"{avg_speed / 1048576:.1f} MB/s avg"
-        else:
-            speed_summary = f"{avg_speed / 1024:.0f} KB/s avg"
-        peak_summary = f"{peak_speed / 1048576:.1f} MB/s peak" if peak_speed > 1048576 else ""
-        log.info(f"TURBO completed: {display_name} | {speed_summary} | {peak_summary} | {elapsed:.1f}s")
-
-        # Auto-categorize
-        if cfg.get("auto_categorize") and final_filename and os.path.exists(final_filename):
-            cat = get_category_folder(os.path.basename(final_filename))
-            if cat:
-                cat_path = os.path.join(dest_folder, cat)
-                os.makedirs(cat_path, exist_ok=True)
-                new_path = os.path.join(cat_path, os.path.basename(final_filename))
-                try:
-                    os.rename(final_filename, new_path)
-                except OSError:
-                    pass
-
-    except Exception as e:
-        log.error(f"Video download failed: {e}\n{traceback.format_exc()}")
-        eel.download_error(dl_id, str(e))()
-    finally:
-        _active_engines.pop(dl_id, None)
-
-
-# ── SwarmEngine Download ──
-
-def _run_swarm_download(direct_url, dl_id, filename, http_headers):
-    """Run SwarmEngine in a real thread, poll progress from eel-safe thread."""
-    # Shared state between engine thread and eel thread
-    progress_state = {
-        "download_id": dl_id,
-        "percent": 0,
-        "speed": 0,
-        "speed_formatted": "Starting...",
-        "eta_formatted": "--:--",
-        "status": "downloading",
-        "connections": 0,
-        "downloaded": 0,
-        "file_size": 0,
-    }
-    done_event = threading.Event()
-    result = {"error": None, "filename": filename}
-
-    def engine_thread():
-        """Runs asyncio SwarmEngine in its own thread."""
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            loop.run_until_complete(
-                _async_engine(direct_url, dl_id, filename, http_headers,
-                              progress_state, result)
-            )
-        except Exception as e:
-            result["error"] = str(e)
-            log.error(f"SwarmEngine thread error: {e}\n{traceback.format_exc()}")
-        finally:
-            done_event.set()
-            loop.close()
-
-    # Start engine in background thread
-    t = threading.Thread(target=engine_thread, daemon=True)
-    t.start()
-
-    # Poll progress from eel.spawn thread (gevent-safe) and send to UI
-    while not done_event.is_set():
-        try:
-            eel.update_progress(dict(progress_state))()
-        except Exception:
-            pass
-        eel.sleep(0.3)  # gevent-compatible sleep
-
-    # Final update
-    if result.get("paused"):
-        # Engine was paused — UI already notified via download_paused callback
-        log.info(f"Download paused: {dl_id}")
-    elif result["error"]:
-        log.error(f"Download failed: {result['error']}")
-        eel.download_error(dl_id, result["error"])()
-    else:
-        display_name = result.get("filename", filename)
-        file_hash = result.get("hash")
-        eel.download_completed(dl_id, display_name, file_hash)()
-        log.info(f"Completed: {display_name}")
-
-        # Post-download hooks (non-blocking)
-        _hook_path = os.path.join(cfg.get("download_dir"), display_name) if display_name else ""
-        threading.Thread(target=_run_post_hooks, args=(_hook_path, url, file_hash), daemon=True).start()
-
-
-async def _async_engine(url, dl_id, forced_filename, http_headers,
-                        progress_state, result):
-    """Core async SwarmEngine download — writes progress to shared dict."""
-    state = StateManager()
-    await state.init_db()
-
-    engine = SwarmEngine(
-        url=url,
-        dest_folder=cfg.get("download_dir"),
-        connections=cfg.get("max_connections_per_download", 32),
-        download_id=dl_id,
-    )
-    if forced_filename:
-        engine._forced_filename = forced_filename
-    engine._extra_headers = http_headers or {}
-
-    def on_progress(data):
-        # Write to shared dict — eel thread reads it
-        progress_state.update(data)
-
-    _active_engines[dl_id] = {"engine": engine, "type": "swarm"}
-    try:
-        await engine.execute(progress_callback=on_progress)
-    finally:
-        _active_engines.pop(dl_id, None)
-
-    # If paused, signal so _run_swarm_download doesn't fire download_completed
-    if getattr(engine, "_paused", False):
-        result["paused"] = True
-        return
-
-    result["filename"] = engine.filename or forced_filename
-    result["hash"] = getattr(engine, "file_hash", None)
-
-    # Auto-categorize
-    if cfg.get("auto_categorize") and engine.filename:
-        cat = get_category_folder(engine.filename)
-        if cat:
-            dest = cfg.get("download_dir")
-            cat_path = os.path.join(dest, cat)
-            os.makedirs(cat_path, exist_ok=True)
-            new_path = os.path.join(cat_path, engine.filename)
-            if engine.filepath != new_path and os.path.exists(engine.filepath):
-                try:
-                    os.rename(engine.filepath, new_path)
-                except OSError:
-                    pass
-
-
-# ── Direct File Download (non-video URLs) ──
-
-def _run_engine_download(url, dl_id):
-    """Direct file download using SwarmEngine."""
-    _run_swarm_download(url, dl_id, None, {})
+@eel.expose
+def get_jobs():
+    """Every job of this session plus unfinished ones from before, oldest first."""
+    ui.load_jobs([job.snapshot() for job in service().jobs()])()
 
 
 # ── Settings / History ──
 
 @eel.expose
-def pause_download(download_id):
-    """Pause an active download."""
-    entry = _active_engines.get(download_id)
-    if entry:
-        if entry.get("type") == "swarm" and entry.get("engine"):
-            entry["engine"].pause()
-        elif entry.get("type") == "ytdlp" and entry.get("cancel_event"):
-            entry["cancel_event"].set()
-        log.info(f"Paused download: {download_id}")
-    eel.download_paused(download_id)()
-
-
-@eel.expose
-def resume_download(download_id):
-    """Resume a paused download."""
-    log.info(f"Resume requested: {download_id}")
-    loop = asyncio.new_event_loop()
-    try:
-        state = StateManager()
-        loop.run_until_complete(state.init_db())
-        dl = loop.run_until_complete(state.get_download(download_id))
-    finally:
-        loop.close()
-
-    if not dl:
-        eel.download_error(download_id, "Download not found in database")()
-        return
-
-    url = dl["url"]
-    # Re-start the download — SwarmEngine's _try_resume handles chunk continuation
-    eel.spawn(_run_swarm_download, url, download_id, dl.get("filename"), {})
-
-
-@eel.expose
-def cancel_download(download_id):
-    """Cancel an active download and clean up."""
-    entry = _active_engines.pop(download_id, None)
-    if entry:
-        if entry.get("type") == "swarm" and entry.get("engine"):
-            entry["engine"].cancel()
-        elif entry.get("type") == "ytdlp" and entry.get("cancel_event"):
-            entry["cancel_event"].set()
-
-    # Clean up database state
-    try:
-        loop = asyncio.new_event_loop()
-        state = StateManager()
-        loop.run_until_complete(state.init_db())
-        loop.run_until_complete(state.delete_download(download_id))
-        loop.close()
-    except Exception as e:
-        log.warning(f"Failed to clean up download state: {e}")
-
-    log.info(f"Cancelled download: {download_id}")
-
-
-@eel.expose
 def get_settings():
-    eel.load_settings({
+    ui.load_settings({
         "download_dir": cfg.get("download_dir"),
         "max_connections_per_download": cfg.get("max_connections_per_download"),
         "max_concurrent_downloads": cfg.get("max_concurrent_downloads"),
@@ -1186,94 +808,85 @@ def get_settings():
         "auto_categorize": cfg.get("auto_categorize"),
         "checksum_verify": cfg.get("checksum_verify"),
         "cookie_file": cfg.get("cookie_file") or "",
+        "read_browser_cookies": cfg.get("read_browser_cookies"),
         "webhook_url": cfg.get("webhook_url", ""),
-        "post_download_hooks": cfg.get("post_download_hooks", []),
+        "auto_retry": cfg.get("auto_retry", False),
+        "ffmpeg_path": cfg.get("ffmpeg_path", ""),
+        "compress_quality": cfg.get("compress_quality", "medium"),
     })()
 
 
 @eel.expose
 def save_settings(settings):
-    for key, value in settings.items():
-        cfg.set(key, value)
-    cfg.save()
-    log.info("Settings saved")
+    """Save what the window may change. Returns the refused keys, empty when saved."""
+    refused = cfg.save_from_window(settings)
+    if not refused:
+        service().kick()  # a higher limit starts waiting jobs now
+    log.info(f"Settings refused: {refused}" if refused else "Settings saved")
+    return refused
+
+
+@eel.expose
+def get_ui_prefs():
+    """How the window looks and sounds. Kept here because the page has a new address at each start."""
+    return {key: cfg.get(key) if cfg.get(key) in allowed else allowed[0] for key, allowed in UI_PREFS.items()}
+
+
+@eel.expose
+def save_ui_pref(key, value):
+    """Keep one choice. False when it could not be stored."""
+    return value in UI_PREFS.get(key, ()) and cfg.save_only({key: value})
+
+
+@eel.expose
+def browse_ffmpeg_folder():
+    """Open a native folder picker so the user can locate ffmpeg."""
+    def _pick():
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            folder = filedialog.askdirectory(title="Select folder containing ffmpeg")
+            root.destroy()
+            if folder:
+                ui.set_ffmpeg_path(os.path.normpath(folder))()  # the page saves it, which checks it
+        except Exception as e:
+            log.error(f"Folder picker error: {e}")
+            ui.show_error("The folder window could not be opened. Type the folder in the field.")()
+    threading.Thread(target=_pick, daemon=True).start()
 
 
 @eel.expose
 def get_history():
-    loop = asyncio.new_event_loop()
     try:
-        state = StateManager()
-        loop.run_until_complete(state.init_db())
-        history = loop.run_until_complete(state.get_history(50))
-        eel.load_history(history)()
+        ui.load_history(service().state.get_history_sync(50))()
     except Exception as e:
         log.error(f"History load error: {e}")
-        eel.load_history([])()
-    finally:
-        loop.close()
-
-
-@eel.expose
-def export_history(format_type="csv"):
-    """Export download history as CSV or JSON."""
-    import csv, json, io
-
-    loop = asyncio.new_event_loop()
-    try:
-        state = StateManager()
-        loop.run_until_complete(state.init_db())
-        history = loop.run_until_complete(state.get_history(1000))
-    finally:
-        loop.close()
-
-    if not history:
-        eel.show_error("No history to export")()
-        return
-
-    dest_dir = cfg.get("download_dir")
-
-    try:
-        if format_type == "json":
-            filepath = os.path.join(dest_dir, "frostflow_history.json")
-            with open(filepath, "w", encoding="utf-8") as f:
-                json.dump(history, f, indent=2, default=str)
-        else:
-            filepath = os.path.join(dest_dir, "frostflow_history.csv")
-            with open(filepath, "w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow(["URL", "Filename", "Size (bytes)", "Duration (s)", "Avg Speed (B/s)", "Completed At"])
-                for h in history:
-                    writer.writerow([
-                        h.get("url", ""),
-                        h.get("filename", ""),
-                        h.get("file_size", 0),
-                        round(h.get("duration", 0), 1),
-                        round(h.get("avg_speed", 0), 0),
-                        h.get("completed_at", ""),
-                    ])
-    except (IOError, OSError) as e:
-        log.error(f"Failed to write file: {e}")
-        eel.show_error(f"Export failed: {e}")()
-        return
-
-    log.info(f"History exported: {filepath}")
-    eel.history_exported(filepath, format_type, len(history))()
+        ui.show_error(f"The history could not be read: {e}")()
 
 
 # ── Website Resource Scanner ──
 
+def _reason(error):
+    """Text of an error for the page. A timeout has none of its own."""
+    if isinstance(error, (asyncio.TimeoutError, TimeoutError)):
+        return "The server did not answer in time"
+    return str(error) or type(error).__name__
+
+
 @eel.expose
-def scan_website(url):
-    """Scan a website for downloadable resources."""
+def scan_website(url, request_id=None):
+    """Scan a website for downloadable resources. The page gets request_id back with every answer."""
     url = _normalize_url(url)
     if not url:
         return
     log.info(f"Website scan requested: {url}")
-    eel.spawn(_run_scan, url)
+    _in_thread(_run_scan, url, request_id)
 
 
-def _run_scan(url):
+def _run_scan(url, request_id=None):
     """Run the website scanner in a background thread."""
     from core.scraper import WebsiteScanner
 
@@ -1285,34 +898,34 @@ def _run_scan(url):
 
         def on_progress(data):
             try:
-                eel.scan_progress(data)()
+                ui.scan_progress(data, request_id)()
             except Exception:
                 pass
 
         resources = loop.run_until_complete(scanner.scan(progress_callback=on_progress))
 
         # Send results to UI
-        eel.scan_results(url, resources)()
+        ui.scan_results(url, resources, request_id)()
         log.info(f"Scan complete: {len(resources)} resources found on {url}")
 
     except Exception as e:
         log.error(f"Website scan failed: {e}\n{traceback.format_exc()}")
-        eel.scan_error(str(e))()
+        ui.scan_error(_reason(e), request_id)()
     finally:
         loop.close()
 
 
 @eel.expose
-def crawl_website(url, max_depth=3, max_pages=500):
+def crawl_website(url, max_depth=3, max_pages=500, request_id=None):
     """Crawl a website to discover all pages."""
     url = _normalize_url(url)
     if not url:
         return
     log.info(f"Site crawl requested: {url} (depth={max_depth}, max={max_pages})")
-    eel.spawn(_run_crawl, url, int(max_depth), int(max_pages))
+    _in_thread(_run_crawl, url, int(max_depth), int(max_pages), request_id)
 
 
-def _run_crawl(url, max_depth, max_pages):
+def _run_crawl(url, max_depth, max_pages, request_id=None):
     """Run the site crawler in a background thread."""
     from core.scraper import SiteCrawler
 
@@ -1324,33 +937,33 @@ def _run_crawl(url, max_depth, max_pages):
 
         def on_progress(data):
             try:
-                eel.crawl_progress(data)()
+                ui.crawl_progress(data, request_id)()
             except Exception:
                 pass
 
         pages = loop.run_until_complete(crawler.crawl(progress_callback=on_progress))
 
         # Send results to UI
-        eel.crawl_results(url, pages)()
+        ui.crawl_results(url, pages, request_id)()
         log.info(f"Crawl complete: {len(pages)} pages found on {url}")
 
     except Exception as e:
         log.error(f"Site crawl failed: {e}\n{traceback.format_exc()}")
-        eel.crawl_error(str(e))()
+        ui.crawl_error(_reason(e), request_id)()
     finally:
         loop.close()
 
 
 @eel.expose
-def scan_selected_pages(page_urls):
+def scan_selected_pages(page_urls, request_id=None):
     """Scan multiple pages for downloadable resources."""
     if not page_urls:
         return
     log.info(f"Multi-page scan requested: {len(page_urls)} pages")
-    eel.spawn(_run_multi_scan, page_urls)
+    _in_thread(_run_multi_scan, page_urls, request_id)
 
 
-def _run_multi_scan(page_urls):
+def _run_multi_scan(page_urls, request_id=None):
     """Scan multiple pages and aggregate results."""
     from core.scraper import WebsiteScanner
 
@@ -1359,21 +972,26 @@ def _run_multi_scan(page_urls):
 
     all_resources = []
     seen_urls = set()
+    failed = []
 
     try:
         for i, url in enumerate(page_urls):
             try:
-                eel.scan_progress({
+                ui.scan_progress({
                     "stage": "scanning_pages",
                     "current_page": i + 1,
                     "total_pages": len(page_urls),
                     "current_url": url,
-                })()
+                }, request_id)()
             except Exception:
                 pass
 
-            scanner = WebsiteScanner(url)
-            resources = loop.run_until_complete(scanner.scan())
+            try:
+                resources = loop.run_until_complete(WebsiteScanner(url).scan())
+            except Exception as e:  # one bad page must not lose the others
+                log.warning(f"Skipped {url}: {type(e).__name__}: {e}")
+                failed.append(f"{url}: {_reason(e)}")
+                continue
 
             for r in resources:
                 if r["url"] not in seen_urls:
@@ -1382,12 +1000,17 @@ def _run_multi_scan(page_urls):
                     r["source_page"] = url
                     all_resources.append(r)
 
-        eel.scan_results(page_urls[0] if page_urls else "", all_resources)()
+        if len(failed) == len(page_urls):
+            ui.scan_error(f"None of the pages could be read. The first one is {failed[0]}", request_id)()
+            return
+        ui.scan_results(page_urls[0], all_resources, request_id)()
+        if failed:
+            ui.show_error(f"{len(failed)} of {len(page_urls)} pages could not be read. The first one is {failed[0]}")()
         log.info(f"Multi-page scan complete: {len(all_resources)} resources from {len(page_urls)} pages")
 
     except Exception as e:
         log.error(f"Multi-page scan failed: {e}\n{traceback.format_exc()}")
-        eel.scan_error(str(e))()
+        ui.scan_error(_reason(e), request_id)()
     finally:
         loop.close()
 
@@ -1412,194 +1035,64 @@ def download_selected_resources(resources, naming_rule="", organize=True):
         url = r.get("url")
         if not url:
             continue
-
-        dl_id = _make_dl_id(url)
-        filename = r.get("filename", "")
-        category = r.get("category", "")
-
-        # Determine subfolder
         subfolder = ""
         if organize:
-            if naming_rule:
-                subfolder = build_subfolder_from_rule(url, naming_rule)
-            else:
-                subfolder = auto_organize_path(url)
-
-        dest = os.path.join(dest_base, subfolder) if subfolder else dest_base
-        os.makedirs(dest, exist_ok=True)
-
-        short_name = filename or url.split("/")[-1].split("?")[0][:60] or url[:60]
-        eel.add_download_card(dl_id, short_name, url, r.get("size", 0))()
-
-        # Start download with custom dest
-        eel.spawn(_run_organized_download, url, dl_id, filename, dest)
-
-
-def _run_organized_download(url, dl_id, filename, dest_folder):
-    """Download a file to a specific organized folder (throttled by semaphore)."""
-    progress_state = {
-        "download_id": dl_id,
-        "percent": 0, "speed": 0, "speed_formatted": "Queued...",
-        "eta_formatted": "--:--", "status": "downloading",
-        "connections": 0, "downloaded": 0, "file_size": 0,
-    }
-    done_event = threading.Event()
-    result = {"error": None, "filename": filename}
-
-    def engine_thread():
-        # Wait for semaphore slot — limits concurrent batch downloads
-        with _batch_semaphore:
-            progress_state["speed_formatted"] = "Starting..."
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            try:
-                loop.run_until_complete(
-                    _async_organized_engine(url, dl_id, filename, dest_folder,
-                                            progress_state, result)
-                )
-            except Exception as e:
-                result["error"] = str(e)
-                log.error(f"Organized download error: {e}\n{traceback.format_exc()}")
-            finally:
-                done_event.set()
-                loop.close()
-
-    t = threading.Thread(target=engine_thread, daemon=True)
-    t.start()
-
-    while not done_event.is_set():
-        try:
-            eel.update_progress(dict(progress_state))()
-        except Exception:
-            pass
-        eel.sleep(0.3)
-
-    if result.get("paused"):
-        log.info(f"Download paused: {dl_id}")
-    elif result["error"]:
-        eel.download_error(dl_id, result["error"])()
-    else:
-        display_name = result.get("filename", filename)
-        file_hash = result.get("hash")
-        eel.download_completed(dl_id, display_name, file_hash)()
-
-        # Post-download hooks (non-blocking)
-        _hook_path = os.path.join(dest_folder, display_name) if display_name else ""
-        threading.Thread(target=_run_post_hooks, args=(_hook_path, url, file_hash), daemon=True).start()
-
-
-async def _async_organized_engine(url, dl_id, forced_filename, dest_folder,
-                                   progress_state, result):
-    """SwarmEngine download to a specific organized folder."""
-    engine = SwarmEngine(
-        url=url,
-        dest_folder=dest_folder,
-        connections=cfg.get("max_connections_per_download", 32),
-        download_id=dl_id,
-    )
-    if forced_filename:
-        engine._forced_filename = forced_filename
-
-    def on_progress(data):
-        progress_state.update(data)
-
-    _active_engines[dl_id] = {"engine": engine, "type": "swarm"}
-    try:
-        await engine.execute(progress_callback=on_progress)
-    finally:
-        _active_engines.pop(dl_id, None)
-
-    if getattr(engine, "_paused", False):
-        result["paused"] = True
-        return
-
-    result["filename"] = engine.filename or forced_filename
-    result["hash"] = getattr(engine, "file_hash", None)
+            subfolder = build_subfolder_from_rule(url, naming_rule) if naming_rule else auto_organize_path(url)
+        _start_direct(url, filename=r.get("filename"), dest=os.path.join(dest_base, subfolder), categorise=False)
 
 
 # ── Compression ──
 
 @eel.expose
-def compress_file(download_id, filename):
-    """Compress a downloaded file (image or video). Called from JS with downloadId and filename."""
-    dest = cfg.get("download_dir")
-    filepath = os.path.join(dest, filename) if filename and not os.path.isabs(filename) else filename
-
-    # Search for the file in common locations
-    if not filepath or not os.path.exists(filepath):
-        # Try finding it in category subfolders
-        for cat in ["Videos", "Images", "Audio", "Documents", ""]:
-            candidate = os.path.join(dest, cat, filename) if cat else os.path.join(dest, filename)
-            if os.path.exists(candidate):
-                filepath = candidate
-                break
-
-    if not filepath or not os.path.exists(filepath):
-        log.warning(f"Compress: file not found — {filename}")
+def compress_file(download_id):
+    """Make a smaller copy of a finished download beside the original."""
+    try:
+        filepath = _find_download(download_id)
+    except Exception as e:
+        log.error(f"Compress: lookup failed for {download_id}: {e}")
+        ui.compression_failed(download_id, f"The file could not be looked up: {e}", False)()
+        return
+    if not filepath:
+        log.warning(f"Compress: file not found for {download_id}")
+        ui.compression_failed(download_id, "The downloaded file could not be found", False)()
         return
 
     quality = cfg.get("compress_quality", "medium")
     log.info(f"Compression requested: {filepath} (quality={quality})")
-    eel.spawn(_run_compress, download_id, filepath, quality)
+    _in_thread(_run_compress, download_id, filepath, quality)
+
+
+_compress_slot = threading.Lock()  # one at a time: ffmpeg uses every core
 
 
 def _run_compress(download_id, filepath, quality):
-    """Run compression in background thread."""
+    """Compress and report to the page. Never touches filepath. Runs on its own thread."""
     from core.compressor import (
-        compress_video, compress_image, get_compression_stats,
-        is_ffmpeg_available, is_pillow_available,
+        compress_video, compress_image, CompressionSkipped,
         VIDEO_EXTENSIONS, IMAGE_EXTENSIONS,
     )
 
     try:
         ext = os.path.splitext(filepath)[1].lower()
-        original_size = os.path.getsize(filepath)
-
         if ext in VIDEO_EXTENSIONS:
-            if not is_ffmpeg_available():
-                eel.show_error("ffmpeg not installed — install from ffmpeg.org for video compression")()
-                return
-            result = compress_video(filepath, quality=quality)
-
+            with _compress_slot:
+                result = compress_video(filepath, quality=quality)
         elif ext in IMAGE_EXTENSIONS:
-            if not is_pillow_available():
-                eel.show_error("Pillow not installed — pip install Pillow for image compression")()
-                return
-            img_quality = {"low": 60, "medium": 80, "high": 92}.get(quality, 80)
-            result = compress_image(filepath, quality=img_quality)
+            img_quality = {"low": 60, "medium": 80, "high": 92}[quality]
+            with _compress_slot:
+                result = compress_image(filepath, quality=img_quality)
         else:
-            eel.show_error(f"Cannot compress: unsupported file type {ext}")()
-            return
+            raise CompressionSkipped(f"Only images and videos can be compressed, not {ext or 'this file'}")
 
-        if result and os.path.exists(result):
-            compressed_size = os.path.getsize(result)
-            # Replace original with compressed version
-            if compressed_size < original_size:
-                os.replace(result, filepath)
-                eel.compression_complete(download_id, original_size, compressed_size)()
-                savings = original_size - compressed_size
-                log.info(f"Compressed: {filepath} — saved {savings} bytes ({(savings/original_size)*100:.1f}%)")
-            else:
-                # Compressed is larger — remove it and keep original
-                os.remove(result)
-                eel.compression_complete(download_id, original_size, original_size)()
-                log.info(f"Compression skipped: {filepath} — compressed version was larger")
-        else:
-            eel.show_error("Compression failed")()
-
+        log.info(f"Compressed: {filepath} -> {result}")
+        ui.compression_complete(download_id, os.path.getsize(filepath),
+                                 os.path.getsize(result), os.path.basename(result))()
+    except CompressionSkipped as e:
+        log.info(f"Compression skipped: {filepath}: {e}")
+        ui.compression_failed(download_id, str(e), True)()
     except Exception as e:
         log.error(f"Compression error: {e}")
-        eel.show_error(f"Compression error: {e}")()
-
-
-@eel.expose
-def get_compression_capabilities():
-    """Check what compression tools are available."""
-    from core.compressor import is_ffmpeg_available, is_pillow_available
-    return {
-        "ffmpeg": is_ffmpeg_available(),
-        "pillow": is_pillow_available(),
-    }
+        ui.compression_failed(download_id, f"Compression failed: {e}", False)()
 
 
 # ── Cookie Extraction ──
@@ -1608,16 +1101,11 @@ def get_compression_capabilities():
 def extract_browser_cookies(browser=""):
     """Extract cookies from a browser and save to cookies.txt."""
     log.info(f"Cookie extraction requested (browser={browser or 'auto'})")
-    eel.spawn(_run_cookie_extract, browser)
+    _in_thread(_run_cookie_extract, browser)
 
 
 def _run_cookie_extract(browser):
-    """Run cookie extraction in background thread.
-
-    Chrome v127+ uses App-Bound Encryption (v20) which can't be decrypted
-    externally. We retry the copy multiple times (the lock is intermittent)
-    and fall back to helpful guidance if decryption fails.
-    """
+    """Make cookies.txt from a browser, on its own thread. The user asked for it with a button."""
     try:
         from core.cookie_extractor import extract_cookies, get_available_browsers
         import time as _time
@@ -1626,9 +1114,9 @@ def _run_cookie_extract(browser):
             browsers = get_available_browsers()
             accessible = [b for b in browsers if b.get("accessible")]
             if not accessible:
-                eel.cookies_extracted(
+                ui.cookies_extracted(
                     False,
-                    "No browser cookie DB found. Make sure Chrome, Edge, or Firefox is installed.",
+                    "No Chrome, Edge, Brave or Firefox was found on this computer.",
                     "", 0,
                 )()
                 return
@@ -1636,17 +1124,16 @@ def _run_cookie_extract(browser):
 
         # Retry a few times — Chrome's lock on the Cookies file is intermittent
         cookie_path = None
-        last_error = ""
         for attempt in range(5):
             try:
                 cookie_path = extract_cookies(browser=browser)
                 if cookie_path and os.path.exists(cookie_path):
                     break
-            except RuntimeError as e:
-                last_error = str(e)
+            except RuntimeError as e:  # the browser holds the file now and then
+                log.debug(f"Attempt {attempt + 1}: {e}")
                 _time.sleep(0.5)
             except Exception as e:
-                last_error = str(e)
+                log.warning(f"The cookies of {browser} could not be read: {e}")
                 break
 
         if cookie_path and os.path.exists(cookie_path):
@@ -1655,92 +1142,97 @@ def _run_cookie_extract(browser):
                     count = sum(1 for line in f if line.strip() and not line.startswith("#"))
             except (IOError, OSError) as e:
                 log.error(f"Failed to read cookie file: {e}")
-                eel.cookies_extracted(False, f"Failed to read cookie file: {e}", "", 0)()
+                ui.cookies_extracted(False, f"Failed to read cookie file: {e}", "", 0)()
                 return
 
             if count > 0:
-                cfg.set("cookie_file", cookie_path)
-                cfg.save()
-                _cookie_cache["checked"] = False
-                eel.cookies_extracted(True, "Cookies extracted successfully", cookie_path, count)()
+                cfg.save_only({"cookie_file": cookie_path})
+                media.forget_browser()
+                ui.cookies_extracted(True, "Cookies extracted successfully", cookie_path, count)()
                 log.info(f"Extracted {count} cookies to {cookie_path}")
             else:
-                eel.cookies_extracted(
+                ui.cookies_extracted(
                     False,
-                    f"Cookies file created but 0 cookies decrypted. "
-                    f"Chrome v127+ uses App-Bound Encryption that blocks external access. "
-                    f"Install the 'Get cookies.txt LOCALLY' extension in Chrome, "
-                    f"visit the site you need (Instagram, YouTube), and export cookies manually.",
+                    f"{browser.capitalize()} did not give its cookies away. Export a cookies.txt file "
+                    "with a browser extension and enter its path above.",
                     "", 0,
                 )()
         else:
-            eel.cookies_extracted(
+            ui.cookies_extracted(
                 False,
-                f"Could not access {browser} cookies (browser has file locked). "
-                f"Try closing {browser} first, or use the 'Get cookies.txt LOCALLY' "
-                f"Chrome extension to export cookies manually.",
+                f"The cookies of {browser.capitalize()} could not be read. Close the browser and try again, or "
+                "export a cookies.txt file with a browser extension and enter its path above.",
                 "", 0,
             )()
 
     except Exception as e:
         log.error(f"Cookie extraction error: {e}")
-        eel.cookies_extracted(False, f"Extraction failed: {e}", "", 0)()
+        ui.cookies_extracted(False, f"Extraction failed: {e}", "", 0)()
 
 
 # ── Scheduler ──
 
+def _scheduler():
+    return DownloadScheduler()
+
+
+def _run_scheduled(url, dest_folder, naming_rule):
+    """Called by the scheduler thread when an entry is due."""
+    _start_unattended(url, dest_folder or None, naming_rule)
+    ui.load_scheduled_downloads(_scheduler().get_open())()
+
+
 @eel.expose
 def schedule_download(url, scheduled_time, dest_folder="", naming_rule=""):
-    """Schedule a download for later."""
-    from core.scheduler import DownloadScheduler
-
+    """Schedule a download for later. Returns an error text, or None."""
     url = _normalize_url(url)
     if not url:
-        return
-
-    scheduler = DownloadScheduler()
-    schedule_id = scheduler.schedule_download(
+        return "Enter a URL to schedule"
+    if not _scheduler().is_running:
+        return "Another FrostFlow window runs the schedule. Add it there."
+    if _is_youtube_playlist(url):
+        return "Playlists cannot be scheduled. Schedule single videos instead."
+    schedule_id = _scheduler().schedule_download(
         url=url,
         scheduled_time=scheduled_time,
-        dest_folder=dest_folder or cfg.get("download_dir"),
+        dest_folder=dest_folder or None,
         naming_rule=naming_rule,
     )
     log.info(f"Scheduled download: {url} at {scheduled_time} (id={schedule_id})")
-    eel.schedule_added(schedule_id, url, scheduled_time)()
+    get_scheduled_downloads()
 
 
 @eel.expose
 def get_scheduled_downloads():
-    """Get list of scheduled downloads."""
-    from core.scheduler import DownloadScheduler
-    scheduler = DownloadScheduler()
-    items = scheduler.get_scheduled()
-    eel.load_scheduled_downloads(items)()
+    """Send waiting and missed entries to the page."""
+    ui.load_scheduled_downloads(_scheduler().get_open())()
 
 
 @eel.expose
 def cancel_scheduled_download(schedule_id):
     """Cancel a scheduled download."""
-    from core.scheduler import DownloadScheduler
-    scheduler = DownloadScheduler()
-    scheduler.cancel_scheduled(schedule_id)
+    if _scheduler().is_running:
+        _scheduler().cancel_scheduled(schedule_id)
     log.info(f"Cancelled scheduled download: {schedule_id}")
+    get_scheduled_downloads()
 
 
 @eel.expose
-def retry_download(url):
-    """Retry a failed download."""
-    url = _normalize_url(url)
-    if url:
-        trigger_download(url)
+def run_scheduled_now(schedule_id):
+    """Start a waiting or missed entry at once."""
+    _scheduler().run_now(schedule_id)
+    get_scheduled_downloads()
 
 
 @eel.expose
 def open_folder(download_id=None):
-    """Open the download folder in the system file explorer."""
+    """Open the folder of a finished download, or the download folder, in the file manager."""
     import subprocess
-    import sys
-    folder = cfg.get("download_dir")
+    row = service().state.get_download_sync(download_id) if download_id else None
+    folder = os.path.dirname(row["filepath"]) if row and row.get("filepath") else cfg.get("download_dir")
+    if not os.path.isdir(folder):
+        ui.show_error(f"This folder is not there: {folder}")()
+        return
     try:
         if sys.platform == "win32":
             os.startfile(folder)
@@ -1750,26 +1242,22 @@ def open_folder(download_id=None):
             subprocess.Popen(["xdg-open", folder])
     except Exception as e:
         log.warning(f"Could not open folder: {e}")
+        ui.show_error(f"The folder could not be opened: {folder}")()
 
 
 @eel.expose
 def open_file(download_id):
     """Open a downloaded file with the system's default application."""
-    import sys, subprocess
-    loop = asyncio.new_event_loop()
-    try:
-        state = StateManager()
-        loop.run_until_complete(state.init_db())
-        dl = loop.run_until_complete(state.get_download(download_id))
-    finally:
-        loop.close()
+    import subprocess
+    dl = service().state.get_download_sync(download_id)
 
     if not dl or not dl.get("filepath"):
+        ui.show_error("The location of this file is not known")()
         return
 
     filepath = dl["filepath"]
     if not os.path.exists(filepath):
-        eel.show_error(f"File not found: {os.path.basename(filepath)}")()
+        ui.show_error(f"File not found: {os.path.basename(filepath)}")()
         return
 
     try:
@@ -1781,13 +1269,18 @@ def open_file(download_id):
             subprocess.Popen(["xdg-open", filepath])
     except Exception as e:
         log.warning(f"Failed to open file: {e}")
+        ui.show_error(f"No program could open this file: {os.path.basename(filepath)}")()
 
 
 # ── HTML Analyzer ──
 
 @eel.expose
-def analyze_html(html, source_url=""):
+def analyze_html(html, source_url="", request_id=None):
     """Analyze raw HTML for downloadable resources, embedded players, and security info."""
+    _in_thread(_run_analyze, html, source_url, request_id)
+
+
+def _run_analyze(html, source_url, request_id=None):
     try:
         from core.html_analyzer import HTMLAnalyzer
         analyzer = HTMLAnalyzer()
@@ -1803,10 +1296,10 @@ def analyze_html(html, source_url=""):
         # Remap embed fields for JS compatibility
         for p in mapped["players"]:
             p["embed_url"] = p.pop("url", p.get("embed_url", ""))
-        eel.analysis_results(mapped)()
+        ui.analysis_results(mapped, request_id)()
     except Exception as e:
         log.error(f"HTML analysis failed: {e}\n{traceback.format_exc()}")
-        eel.analysis_results({"resources": [], "players": [], "security": [], "meta": {}, "error": str(e)})()
+        ui.analysis_results({"resources": [], "players": [], "security": [], "meta": {}, "error": _reason(e)}, request_id)()
 
 
 # ── cURL Import ──
@@ -1814,87 +1307,49 @@ def analyze_html(html, source_url=""):
 @eel.expose
 def import_curl(curl_command):
     """Parse a cURL command and start the download."""
-    import shlex
     try:
-        parts = shlex.split(curl_command.replace('\\', ''))
-        url = ""
-        headers = {}
-        cookies = ""
-        output_name = ""
-
-        i = 0
-        while i < len(parts):
-            p = parts[i]
-            if p == 'curl':
-                i += 1; continue
-            elif p in ('-H', '--header') and i + 1 < len(parts):
-                i += 1
-                h = parts[i]
-                if ':' in h:
-                    key, val = h.split(':', 1)
-                    headers[key.strip()] = val.strip()
-            elif p in ('-b', '--cookie') and i + 1 < len(parts):
-                i += 1; cookies = parts[i]
-            elif p in ('-A', '--user-agent') and i + 1 < len(parts):
-                i += 1; headers['User-Agent'] = parts[i]
-            elif p in ('-e', '--referer') and i + 1 < len(parts):
-                i += 1; headers['Referer'] = parts[i]
-            elif p in ('-o', '--output') and i + 1 < len(parts):
-                i += 1; output_name = parts[i]
-            elif p in ('-L', '--location', '--compressed', '-s', '--silent', '-k', '--insecure'):
-                pass  # flags we accept but don't need to handle
-            elif not p.startswith('-') and not url:
-                url = p
-            i += 1
-
-        if cookies and 'Cookie' not in headers:
-            headers['Cookie'] = cookies
-
-        if not url:
-            eel.show_error("No URL found in cURL command")()
-            return
-
-        url = _normalize_url(url)
-        dl_id = _make_dl_id(url)
-        short_name = output_name or url.split("/")[-1].split("?")[0][:60] or url[:60]
-
-        log.info(f"cURL import: {url} with {len(headers)} custom headers")
-        eel.add_download_card(dl_id, short_name, url, 0)()
-        eel.spawn(_run_swarm_download, url, dl_id, output_name or None, headers)
-        eel.curl_import_success(url, len(headers))()
-
-    except Exception as e:
-        log.error(f"cURL parse failed: {e}")
-        eel.show_error(f"Failed to parse cURL: {e}")()
+        request = parse_curl(curl_command)
+    except ValueError as e:
+        ui.show_error(str(e))()
+        return
+    if is_video_site(request.url):
+        ui.show_error("A cURL command works for files only. Paste a video link by itself.")()
+        return
+    log.info(f"cURL import: {request.url} with {len(request.headers)} custom headers")
+    filename = os.path.basename((request.output or "").replace("\\", "/"))
+    _start_direct(request.url, request.headers, filename, proxy=request.proxy)
+    ui.curl_import_success(strip_login(request.url), len(request.headers))()
+    if request.ignored:
+        ui.show_error("These cURL options are not supported and were ignored: " + " ".join(request.ignored))()
 
 
 # ── Request Inspector ──
 
 @eel.expose
-def inspect_url(url):
+def inspect_url(url, request_id=None):
     """Probe a URL and return detailed info about the server response."""
     url = _normalize_url(url)
     if not url:
         return
 
     log.info(f"Inspecting URL: {url}")
-    eel.spawn(_run_inspect, url)
+    _in_thread(_run_inspect, url, request_id)
 
 
-def _run_inspect(url):
+def _run_inspect(url, request_id=None):
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:
         result = loop.run_until_complete(_async_inspect(url))
-        eel.inspection_results(result)()
+        ui.inspection_results(result, request_id)()
     except Exception as e:
-        eel.inspection_results({"error": str(e)})()
+        ui.inspection_results({"error": _reason(e)}, request_id)()
     finally:
         loop.close()
 
 
 async def _async_inspect(url):
-    import aiohttp, ssl
+    import aiohttp
     redirects = []
     result = {
         "url": url,
@@ -1929,7 +1384,7 @@ async def _async_inspect(url):
                     result["content_length_formatted"] = "Unknown"
 
                 result["accepts_ranges"] = resp.headers.get("Accept-Ranges", "").lower() == "bytes"
-                result["server"] = resp.headers.get("Server", "Unknown")
+                result["server"] = resp.headers.get("Server", "")
 
                 # Collect redirect history
                 for r in resp.history:
@@ -1950,218 +1405,64 @@ async def _async_inspect(url):
                                 issuer_parts = [v for pair in cert['issuer'] for k, v in pair]
                                 result["ssl_issuer"] = ", ".join(issuer_parts)
     except Exception as e:
-        result["error"] = str(e)
+        result["error"] = _reason(e)
 
     return result
 
 
-# ── Clipboard Monitor ──
-
-_clipboard_seen = set()
-_clipboard_active = False
-
-
-@eel.expose
-def toggle_clipboard_monitor():
-    """Toggle clipboard URL monitoring on/off."""
-    global _clipboard_active
-    _clipboard_active = not _clipboard_active
-    log.info(f"Clipboard monitor: {'ON' if _clipboard_active else 'OFF'}")
-
-    if _clipboard_active:
-        eel.spawn(_clipboard_loop)
-
-
-def _clipboard_loop():
-    """Poll clipboard for URLs and auto-download them."""
-    import pyperclip
-    global _clipboard_active
-
-    while _clipboard_active:
-        try:
-            text = pyperclip.paste()
-            if text and text not in _clipboard_seen:
-                _clipboard_seen.add(text)
-                # Check for URLs in clipboard
-                urls = re.findall(r'https?://[^\s<>"\']+', text)
-                for url in urls:
-                    if url not in _clipboard_seen:
-                        _clipboard_seen.add(url)
-                        log.info(f"Clipboard detected: {url}")
-                        trigger_download(url)
-        except Exception:
-            pass
-        eel.sleep(2.0)
-
-
-# ── Audio Extraction ──
+# ── Audio And Transcripts ──
 
 @eel.expose
 def extract_audio(url, format_type="mp3"):
     """Extract audio from a video URL as MP3/M4A."""
     url = _normalize_url(url)
-    if not url:
+    if url:
+        _start_audio(url, format_type)
+
+
+@eel.expose
+def download_transcript(url, lang="en", output_format="srt"):
+    """Download transcript/subtitles only, optionally converting to TXT or JSON."""
+    url = _normalize_url(url)
+    if url:
+        _start_transcript(url, lang, output_format)
+
+
+# ── File Conversion ──
+
+@eel.expose
+def convert_file(download_id, target_format):
+    """Convert a finished download to another format. The source is kept."""
+    if target_format not in CONVERT_ARGS:
+        ui.show_error(f"Cannot convert to {target_format}")()
         return
-    dl_id = _make_dl_id(url)
-    log.info(f"Audio extraction: {url} -> {format_type}")
-    eel.add_download_card(dl_id, f"Extracting audio...", url, 0)()
-    eel.spawn(_run_audio_extraction, url, dl_id, format_type)
-
-
-def _run_audio_extraction(url, dl_id, format_type="mp3"):
-    """Download and extract audio using yt-dlp."""
-    import yt_dlp, io, sys
-
     try:
-        dest_folder = cfg.get("download_dir")
-        start_time = time.time()
-        final_filename = None
-
-        def progress_hook(d):
-            nonlocal final_filename
-            try:
-                if d["status"] == "downloading":
-                    total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-                    downloaded = d.get("downloaded_bytes", 0)
-                    speed = d.get("speed") or 0
-                    percent = (downloaded / total * 100) if total > 0 else 0
-                    speed_str = f"{speed / 1048576:.1f} MB/s" if speed > 1048576 else f"{speed / 1024:.0f} KB/s" if speed > 0 else "..."
-                    eel.update_progress({
-                        "download_id": dl_id, "percent": round(percent, 1),
-                        "speed_formatted": speed_str, "eta_formatted": "",
-                        "status": "downloading", "connections": 0,
-                    })()
-                elif d["status"] == "finished":
-                    final_filename = d.get("filename")
-                    eel.update_progress({
-                        "download_id": dl_id, "percent": 95,
-                        "speed_formatted": f"Converting to {format_type.upper()}...",
-                        "eta_formatted": "", "status": "downloading", "connections": 0,
-                    })()
-            except Exception:
-                pass
-
-        ydl_opts = {
-            "format": "bestaudio/best",
-            "outtmpl": os.path.join(dest_folder, "%(title)s.%(ext)s"),
-            "quiet": True, "no_warnings": True,
-            "progress_hooks": [progress_hook],
-            "noplaylist": True,
-            "postprocessors": [{
-                "key": "FFmpegExtractAudio",
-                "preferredcodec": format_type,
-                "preferredquality": "192",
-            }],
-            **_get_ydl_cookie_opts(),
-        }
-
-        old_stderr = sys.stderr
-        sys.stderr = io.StringIO()
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                if info:
-                    final_filename = os.path.splitext(ydl.prepare_filename(info))[0] + f".{format_type}"
-        finally:
-            sys.stderr = old_stderr
-
-        display = os.path.basename(final_filename) if final_filename else f"audio.{format_type}"
-        eel.download_completed(dl_id, display)()
-        elapsed = time.time() - start_time
-        log.info(f"Audio extraction complete: {display} ({elapsed:.1f}s)")
-
+        src_path = _find_download(download_id)
     except Exception as e:
-        log.error(f"Audio extraction failed: {e}")
-        eel.download_error(dl_id, str(e))()
+        log.error(f"Convert: lookup failed for {download_id}: {e}")
+        ui.show_error(f"The file could not be looked up: {e}")()
+        return
+    if not src_path:
+        ui.show_error("The downloaded file could not be found")()
+        return
+    if src_path.lower().endswith(f".{target_format}"):
+        ui.show_error(f"This file is already {target_format.upper()}")()
+        return
+    log.info(f"Converting {os.path.basename(src_path)} -> {target_format}")
+    service().submit("convert", src_path, {"target": target_format},
+                     title=f"{os.path.splitext(os.path.basename(src_path))[0]}.{target_format}")
 
 
 # ── About Dialog ──
 
 @eel.expose
 def get_about_info():
-    """Return version and system info for the About dialog."""
-    import platform, sys
-    info = {
-        "version": "3.0.0",
-        "python": sys.version.split()[0],
-        "platform": f"{platform.system()} {platform.release()}",
-        "arch": platform.machine(),
-    }
-    # yt-dlp version
-    try:
-        import yt_dlp
-        info["ytdlp"] = yt_dlp.version.__version__
-    except Exception:
-        info["ytdlp"] = "Not installed"
-    # ffmpeg
-    try:
-        import subprocess
-        r = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, timeout=5)
-        info["ffmpeg"] = r.stdout.split('\n')[0].split(' ')[2] if r.returncode == 0 else "Not found"
-    except Exception:
-        info["ffmpeg"] = "Not found"
-    # aria2c
-    try:
-        import subprocess
-        r = subprocess.run(["aria2c", "--version"], capture_output=True, text=True, timeout=5)
-        info["aria2c"] = r.stdout.split('\n')[0].split(' ')[-1] if r.returncode == 0 else "Not found"
-    except Exception:
-        import shutil, glob, os
-        # Check winget install location
-        winget_pattern = os.path.expanduser("~/AppData/Local/Microsoft/WinGet/Packages/aria2*/*/aria2c.exe")
-        matches = glob.glob(winget_pattern)
-        info["aria2c"] = "Installed (WinGet)" if matches else "Not found"
-
-    eel.show_about(info)()
+    """Send version and system info to the About dialog."""
+    _in_thread(_run_about)
 
 
-# ── Duplicate Detection ──
-
-@eel.expose
-def check_duplicate(url, filename=""):
-    """Check if a URL or filename has been downloaded before."""
-    loop = asyncio.new_event_loop()
-    try:
-        state = StateManager()
-        loop.run_until_complete(state.init_db())
-        history = loop.run_until_complete(state.get_history(200))
-    finally:
-        loop.close()
-
-    for h in history:
-        if h.get("url") == url or (filename and h.get("filename") == filename):
-            eel.duplicate_detected(url, h.get("filename", ""), h.get("completed_at", 0))()
-            return True
-    return False
-
-
-# ── Resume Incomplete Downloads on Startup ──
-
-@eel.expose
-def get_incomplete_downloads():
-    """Get downloads that were interrupted (app was closed mid-download)."""
-    loop = asyncio.new_event_loop()
-    try:
-        state = StateManager()
-        loop.run_until_complete(state.init_db())
-        downloads = loop.run_until_complete(state.get_all_downloads())
-    finally:
-        loop.close()
-
-    incomplete = []
-    for dl in downloads:
-        if dl.get("status") in ("downloading", "paused"):
-            incomplete.append({
-                "download_id": dl["id"],
-                "url": dl["url"],
-                "filename": dl["filename"],
-                "file_size": dl.get("file_size", 0),
-                "downloaded_bytes": dl.get("downloaded_bytes", 0),
-                "status": dl["status"],
-            })
-
-    if incomplete:
-        eel.show_incomplete_downloads(incomplete)()
+def _run_about():
+    ui.show_about({"version": __version__, "facts": system_facts()})()
 
 
 # ── Speed Test ──
@@ -2170,13 +1471,11 @@ def get_incomplete_downloads():
 def run_speed_test():
     """Run a quick bandwidth test by downloading a test file."""
     log.info("Starting speed test...")
-    eel.spawn(_run_speed_test)
+    _in_thread(_run_speed_test)
 
 
 def _run_speed_test():
     """Download a test file and measure speed."""
-    import aiohttp
-
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
@@ -2188,9 +1487,9 @@ def _run_speed_test():
 
     try:
         result = loop.run_until_complete(_async_speed_test(test_urls))
-        eel.speed_test_result(result)()
+        ui.speed_test_result(result)()
     except Exception as e:
-        eel.speed_test_result({"error": str(e), "speed": 0, "speed_formatted": "Failed"})()
+        ui.speed_test_result({"error": str(e), "speed": 0, "speed_formatted": "Failed"})()
     finally:
         loop.close()
 
@@ -2239,16 +1538,10 @@ async def _async_speed_test(test_urls):
 @eel.expose
 def get_download_stats():
     """Get lifetime download statistics."""
-    loop = asyncio.new_event_loop()
-    try:
-        state = StateManager()
-        loop.run_until_complete(state.init_db())
-        history = loop.run_until_complete(state.get_history(10000))
-    finally:
-        loop.close()
+    history = service().state.get_history_sync(10000)
 
     if not history:
-        eel.show_download_stats({
+        ui.show_download_stats({
             "total_downloads": 0,
             "total_bytes": 0,
             "total_bytes_formatted": "0 B",
@@ -2258,7 +1551,6 @@ def get_download_stats():
             "peak_speed_formatted": "0 B/s",
             "total_duration": 0,
             "top_domains": [],
-            "by_date": [],
         })()
         return
 
@@ -2269,29 +1561,16 @@ def get_download_stats():
     peak_speed = max(speeds) if speeds else 0
 
     # Top domains
-    from urllib.parse import urlparse
     from collections import Counter
     domains = Counter()
     for h in history:
         try:
-            domain = urlparse(h.get("url", "")).netloc.replace("www.", "")
+            domain = host_port(h.get("url", "")).replace("www.", "")
             if domain:
                 domains[domain] += 1
         except Exception:
             pass
     top_domains = [{"domain": d, "count": c} for d, c in domains.most_common(5)]
-
-    # Downloads by date (last 30 days)
-    from collections import defaultdict
-    import time as _time
-    by_date = defaultdict(int)
-    now = _time.time()
-    for h in history:
-        completed = h.get("completed_at", 0) or 0
-        if completed > now - 30 * 86400:  # Last 30 days
-            date_str = _time.strftime("%m/%d", _time.localtime(completed))
-            by_date[date_str] += 1
-    by_date_list = [{"date": d, "count": c} for d, c in sorted(by_date.items())]
 
     stats = {
         "total_downloads": len(history),
@@ -2303,26 +1582,73 @@ def get_download_stats():
         "peak_speed_formatted": format_size(int(peak_speed)) + "/s" if peak_speed > 0 else "0 B/s",
         "total_duration": round(total_duration),
         "top_domains": top_domains,
-        "by_date": by_date_list,
     }
 
-    eel.show_download_stats(stats)()
+    ui.show_download_stats(stats)()
 
 
 # ── Entry Point ──
 
+# A reload closes the page's socket for as long as the page needs to load again.
+# Eel's default of 1 second turned a slow reload into an app exit.
+_SHUTDOWN_DELAY = 10
+
+
+def _start_background():
+    service()
+    eel.spawn(_pump_page)
+    _scheduler().start(_run_scheduled)
+
+
+def _stop_background():
+    """Runs once the last window is gone: save everything, then let Python exit."""
+    _scheduler().stop()
+    service().shutdown(timeout=15)
+
+
 def start_gui():
-    log.info("=" * 50)
-    log.info("  Frostflow — Universal Download Engine v3.0")
-    log.info("=" * 50)
+    log.info(f"FrostFlow {__version__}")
+    clean_stale_workdirs(cfg.get("download_dir"))
+    _start_background()
+    options = {"size": (1200, 800), "host": "127.0.0.1", "port": 0,
+               "shutdown_delay": _SHUTDOWN_DELAY}
     try:
-        eel.start("index.html", size=(1200, 800), mode="chrome", port=0)
-    except EnvironmentError:
-        try:
-            eel.start("index.html", size=(1200, 800), mode="edge", port=0)
-        except EnvironmentError:
-            eel.start("index.html", size=(1200, 800), mode="default", port=0)
+        for mode in ("chrome", "edge"):
+            try:
+                return eel.start("index.html", mode=mode, **options)
+            except EnvironmentError:
+                continue
+        eel.start("index.html", mode="default", **options)
+    finally:
+        # Eel ends the app with SystemExit from its event loop, so this always runs
+        _stop_background()
+
+
+def self_check():
+    """Can this installation serve its page? Opens no window. Exit code 0 when all is well."""
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+
+    def read_page(port):
+        for name in ("index.html", "eel.js", "app.js", "frost/frost.css", "frost/marks/flow-24.png"):
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/{name}", timeout=10).read()
+        return ", ".join(f"{name} {value}" for name, value in system_facts())
+    try:
+        service()
+        eel.start("index.html", mode=None, host="127.0.0.1", port=0, block=False)
+        answer = ThreadPoolExecutor().submit(read_page, eel._start_args["port"])
+        while not answer.done():  # the server answers from this loop
+            eel.sleep(0.05)
+        print(f"FrostFlow {__version__} works: {answer.result()}")
+        return 0
+    except Exception:
+        log.exception("The check failed")
+        return 1
 
 
 if __name__ == "__main__":
+    if "--check" in sys.argv[1:]:
+        code = self_check()
+        sys.stdout.flush()
+        os._exit(code)  # Eel's server has no way to stop
     start_gui()

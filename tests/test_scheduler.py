@@ -2,11 +2,14 @@
 
 import os
 import json
+import time
 import pytest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock
 
-from core.scheduler import DownloadScheduler, SCHEDULE_PATH
+from core import scheduler as scheduler_module
+from core.scheduler import DownloadScheduler
+from tests.conftest import wait_for
 
 
 @pytest.fixture
@@ -126,7 +129,7 @@ class TestCheckAndRun:
     def test_due_download_triggers_callback(self, scheduler):
         sched, _ = scheduler
         past_time = (datetime.now() - timedelta(hours=1)).isoformat()
-        sid = sched.schedule_download("https://a.com/due", past_time)
+        sched.schedule_download("https://a.com/due", past_time)
 
         callback = MagicMock()
         sched.check_and_run(download_callback=callback)
@@ -144,3 +147,99 @@ class TestCheckAndRun:
         sched.check_and_run(download_callback=callback)
 
         callback.assert_not_called()
+
+
+# ── The window's schedule ──
+
+def stamp(**delta):
+    """The format the page sends."""
+    t = datetime.now(timezone.utc) + timedelta(**delta)
+    return t.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+@pytest.fixture
+def restart(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "CHECK_INTERVAL", 0.05)
+    made = []
+
+    def make():
+        DownloadScheduler._instance = None
+        made.append(DownloadScheduler())
+        return made[-1]
+    yield make
+    for s in made:
+        s.stop()
+
+
+def test_a_time_from_the_page_fires_after_a_restart(restart):
+    restart().schedule_download("u", stamp(seconds=1))
+    later, ran = restart(), []
+    later.start(lambda url, dest, rule: ran.append(url))
+    assert ran == []
+    wait_for(lambda: ran == ["u"], 5)
+    wait_for(lambda: later.get_open() == [], 5)
+
+
+def test_old_entries_are_missed_not_started(restart):
+    s = restart()
+    s.schedule_download("old", stamp(days=-3))
+    s.schedule_download("naive", (datetime.now() - timedelta(days=1)).isoformat())
+    s.schedule_download("daily", stamp(days=-3), recurrence="daily")
+    s.schedule_download("crashed", stamp(seconds=30))
+    s._schedules[-1]["status"] = "running"
+    s._save()
+    later, ran = restart(), []
+    later.start(lambda url, dest, rule: ran.append(url))
+    time.sleep(0.3)
+    assert ran == []
+    state = {e["url"]: e["status"] for e in later.get_scheduled()}
+    assert state == {"old": "missed", "naive": "missed", "daily": "pending", "crashed": "missed"}
+    old = next(e for e in later.get_open() if e["url"] == "old")
+    assert later.run_now(old["id"]) and ran == ["old"]
+
+
+def test_a_start_that_fails_is_shown_and_not_repeated(restart):
+    s, tries = restart(), []
+
+    def bad(*args):
+        tries.append(1)
+        raise ValueError("no")
+    s.schedule_download("u", stamp(seconds=-1))
+    s.start(bad)
+    time.sleep(0.3)
+    assert len(tries) == 1 and [e["status"] for e in s.get_open()] == ["missed"]
+
+
+def test_one_bad_entry_does_not_stop_the_others(restart):
+    s, ran = restart(), []
+    s.schedule_download("bad", "not a time")
+    s.schedule_download("good", stamp(seconds=-1))
+    s.check_and_run(lambda url, dest, rule: ran.append(url))
+    assert ran == ["good"]
+
+
+def test_only_one_window_runs_the_schedule(restart):
+    first = restart()
+    assert first.start(print)
+    second = restart()
+    assert not second.start(print) and not second.is_running
+    first.stop()
+    assert second.start(print)
+
+
+def test_a_broken_file_is_kept_aside(restart):
+    with open(scheduler_module.SCHEDULE_PATH, "wb") as f:
+        f.write(b"[\xff\xfe")
+    assert restart().get_scheduled() == []
+    assert os.path.exists(scheduler_module.SCHEDULE_PATH + ".bad")
+
+
+def test_window_schedules_run_as_jobs(gui, faults, restart, tmp_path):
+    restart()
+    gui.main._scheduler().start(gui.main._run_scheduled)
+    faults.add("/a.bin", b"x" * 1000)
+    assert gui.main.schedule_download(faults.url("/a.bin"), stamp(seconds=0.5)) is None
+    assert "Playlists" in gui.main.schedule_download("https://www.youtube.com/playlist?list=x", stamp(seconds=1))
+    wait_for(lambda: gui.eel.named("download_completed"), 10)
+    assert (tmp_path / "dl" / "a.bin").read_bytes() == b"x" * 1000
+    wait_for(lambda: gui.eel.named("load_scheduled_downloads")[-1] == ([],), 5)

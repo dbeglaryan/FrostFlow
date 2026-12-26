@@ -1,0 +1,67 @@
+/* What FrostFlow needs beside the Frost parts. Only tokens, and only names that start with flow-. */
+
+.flow-link { flex: 999 1 18rem; width: auto; }
+.flow-tight { gap: var(--fr-space-2); }
+.flow-end { align-items: flex-end; }
+.flow-field { flex: 0 1 13rem; min-width: 9rem; }
+.flow-wide { --fr-width-setting: 22rem; }
+.flow-filter { flex: 1 1 9rem; width: auto; max-width: 20rem; }
+.flow-sort > .fr-field { width: auto; }
+.flow-sort > .fr-note { white-space: nowrap; }
+.flow-back { display: inline-flex; align-items: center; gap: var(--fr-space-1); min-height: 1.5rem; color: var(--fr-text-2); font-size: var(--fr-text-size-note); text-decoration: none; }
+.flow-back:hover { color: var(--fr-text); text-decoration: underline; }
+.flow-messages:empty { display: none; }
+.flow-notes { white-space: pre-line; overflow-wrap: anywhere; }
+[data-view] > .fr-head h1:focus { outline: 0; } /* Focus lands here after a click in the sidebar. It is not a control. */
+
+.flow-more { margin-inline-start: calc(var(--fr-space-3) * -1); }
+.flow-more[aria-expanded=true] > .fr-icon { rotate: 180deg; }
+.flow-more + .fr-panel { margin-top: var(--fr-space-2); }
+.flow-header-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; gap: var(--fr-space-2); }
+
+/* A download. The words under the name say the state, the colour only repeats it. */
+.flow-job-problem p { color: var(--fr-text); }
+.flow-job-help { margin-top: var(--fr-space-2); }
+.fr-job > div > p { overflow-wrap: anywhere; }
+.flow-job-menu { position: fixed; inset: auto; min-width: 14rem; }
+
+.flow-only-narrow { display: none; }
+@media screen and (max-width: 47.5em) { .flow-only-narrow { display: block; } #historyRows .fr-num { white-space: normal; } }
+#historyBox { position: relative; } /* holds the hidden words of its head while it scrolls */
+
+/* Tools: rows that lead somewhere */
+.flow-picks { padding: 0 var(--fr-space-2) var(--fr-space-2); }
+.flow-picks .fr-hint { margin-top: 0; }
+.flow-picks .fr-medium { display: block; }
+.flow-picks .fr-row-pick { padding-block: var(--fr-space-2); }
+.flow-after-picks { border-top: 1px solid var(--fr-line); }
+
+/* A list to pick from. It scrolls by itself, so its button stays in sight. */
+.flow-scroll { max-height: max(20rem, calc(100dvh - var(--around, 25rem))); overflow: auto; border-top: 1px solid var(--fr-line); }
+.flow-scroll > .fr-row { padding-block: var(--fr-space-1); }
+.flow-scroll .fr-option { align-items: center; }
+.flow-scroll .fr-option > span { overflow-wrap: anywhere; min-width: 0; }
+.flow-scroll .fr-check { flex: none; }
+.flow-picture { flex: none; width: 2.25rem; height: 2.25rem; border-radius: var(--fr-corner-check); object-fit: cover; background: var(--fr-rest); }
+.flow-picture-wide { width: 4rem; }
+.fr-dialog .flow-scroll { --around: 26rem; max-height: max(12rem, calc(100dvh - var(--around))); }
+.flow-dialog-row { padding: var(--fr-space-1) 0 var(--fr-space-4); }
+.flow-dialog-row > .fr-option { min-height: var(--fr-height-control); }
+#playlistDialog .fr-busy { padding: var(--fr-space-4); }
+
+.flow-thumb { width: 100%; max-height: 11rem; border-radius: var(--fr-corner-control); object-fit: cover; }
+.flow-drop { position: fixed; inset: 0; z-index: var(--fr-layer-tip); display: grid; place-items: center; background: var(--fr-scrim-solid); pointer-events: none; }
+#foldersForm .fr-option, #mediaForm .fr-option { align-items: flex-start; }
+#foldersForm .fr-check, #mediaForm .fr-check { flex: none; margin-top: 1px; }
+
+@media screen and (max-width: 47.5em) {
+  .flow-wide { --fr-width-setting: 100%; }
+  .flow-sort, .flow-filter { flex: 1 1 100%; max-width: none; }
+  .flow-sort > .fr-field { flex: 1; }
+  .flow-header-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .flow-header-row > :first-child { grid-column: 1 / -1; }
+}
+/* A low window, or 400% zoom: the page scrolls, not a small hole in it */
+@media screen and (max-height: 28.75em) {
+  .flow-scroll, .fr-dialog .flow-scroll { max-height: none; }
+}

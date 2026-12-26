@@ -24,8 +24,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: Frostflow Version
-      placeholder: "3.0.0"
+      label: FrostFlow Version
+      placeholder: "The first line of: frostflow version"
   - type: dropdown
     id: os
     attributes:

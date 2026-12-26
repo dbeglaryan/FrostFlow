@@ -12,9 +12,11 @@ import json
 import logging
 import re
 from typing import Any
-from urllib.parse import urljoin, urlparse, parse_qs
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup, Comment
+
+from .utils import json_ld_types
 
 log = logging.getLogger("frostflow.html_analyzer")
 
@@ -605,7 +607,7 @@ class HTMLAnalyzer:
         if not isinstance(data, dict):
             return
 
-        ld_type = (data.get("@type", "") or "").lower()
+        ld_types = json_ld_types(data.get("@type"))
 
         # Extract URL fields from VideoObject, AudioObject, ImageObject
         url_fields = ("contentUrl", "embedUrl", "thumbnailUrl", "url")
@@ -615,6 +617,7 @@ class HTMLAnalyzer:
             "imageobject": "image",
             "mediaobject": "video",
         }
+        ld_type = next((t for t in ld_types if t in type_map), ld_types[0] if ld_types else "")
         rtype = type_map.get(ld_type, "")
 
         for field in url_fields:

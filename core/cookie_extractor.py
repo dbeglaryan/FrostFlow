@@ -13,7 +13,6 @@ Uses only Python stdlib (no pip dependencies).
 
 import base64
 import glob
-import hashlib
 import json
 import logging
 import os

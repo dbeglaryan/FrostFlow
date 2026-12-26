@@ -21,8 +21,8 @@ body:
       options:
         - Download Engine
         - Video/Media
-        - Website Scanner
+        - Finding files and pages
         - CLI/API
-        - UI/UX
+        - Window
         - File Management
         - Other

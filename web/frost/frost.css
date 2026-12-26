@@ -1,0 +1,813 @@
+/* Frost: base styles and parts. Load frost-tokens.css first.
+
+   The one idea: a frosted window. Clear glass is where you work, frosted glass is at rest.
+     clear   the page, the main panel, the picked row, the open sidebar item
+     frost   panels that only tell you something
+
+   One rule for every state, in both themes:
+     under the pointer   the surface moves a little toward the text colour (hover)
+     pressed             the same step, further (press)
+     picked              the surface becomes clear glass with a lit or control-coloured edge,
+                         and the same two steps are laid over that glass
+     filled              the accent itself moves the same way (main button, ticked box, switch)
+     a field, empty box  only the outline moves: they are holes to fill, not surfaces
+   So nothing gets lighter in one place and darker in another.
+
+   Put class="fr" on <body>. Every class starts with fr-. Everything is in the cascade layer "frost",
+   so your own rule outside a layer always wins, whatever its selector.
+   State comes from real attributes (:checked, aria-selected, aria-current, aria-pressed, disabled)
+   or from data-state, which is what Radix sets. Never from a class. */
+
+@layer frost {
+
+  /* ---------- base ---------- */
+
+  :where(.fr), :where(.fr) *, :where(.fr) *::before, :where(.fr) *::after { box-sizing: border-box; }
+  :where(.fr) {
+    margin: 0;
+    background: var(--fr-clear);
+    color: var(--fr-text);
+    font: var(--fr-weight-regular) var(--fr-text-size-body)/var(--fr-line-body) var(--fr-font-sans);
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    scrollbar-color: var(--fr-control) transparent;
+  }
+  :where(.fr) * { scrollbar-width: thin; }
+  :where(.fr) :is(h1, h2, h3, h4, p, ul, ol, dl, dd, figure, pre) { margin: 0; }
+  :where(.fr) :is(h1, h2, h3, h4) { font-weight: var(--fr-weight-strong); font-variant-numeric: proportional-nums; text-wrap: balance; }
+  :where(.fr h1) { font-size: var(--fr-text-size-hero); line-height: var(--fr-line-hero); letter-spacing: -.018em; }
+  :where(.fr h2) { font-size: var(--fr-text-size-title); line-height: var(--fr-line-title); letter-spacing: -.005em; }
+  :where(.fr :is(h3, h4)) { font-size: var(--fr-text-size-body); line-height: var(--fr-line-body); }
+  :where(.fr :is(button, input, select, textarea)) { font: inherit; color: inherit; letter-spacing: inherit; }
+  :where(.fr a) { color: var(--fr-accent); text-underline-offset: .2em; }
+  :where(.fr hr) { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--fr-line); }
+  :where(.fr) ::placeholder { color: var(--fr-text-3); opacity: 1; }
+  :where(.fr) ::selection { background: var(--fr-accent-soft); color: var(--fr-text); }
+  /* Important, or a part that sets its own display would show again. */
+  :where(.fr) [hidden]:not([hidden=until-found]) { display: none !important; }
+  /* The ring is never removed. A field draws its own, see Fields. */
+  :where(.fr) :focus-visible { outline: 2px solid var(--fr-focus); outline-offset: 2px; }
+
+  /* ---------- small helpers ---------- */
+
+  .fr-stack { display: flex; flex-direction: column; gap: var(--fr-space-4); min-width: 0; }
+  .fr-line { display: flex; align-items: center; gap: var(--fr-space-3); min-width: 0; }
+  .fr-wrap { flex-wrap: wrap; }
+  .fr-grow { flex: 1; min-width: 0; }
+  /* Panels side by side. They go under each other in a middle or narrow window. */
+  .fr-columns { display: grid; grid-template-columns: var(--columns, minmax(0, 1.35fr) minmax(0, 1fr)); gap: var(--fr-space-4); }
+  .fr-columns-even { --columns: repeat(2, minmax(0, 1fr)); }
+  .fr-columns-side { --columns: minmax(0, 1fr) calc(var(--fr-width-inspector) + 1.75rem); }
+  .fr-columns-side > .fr-panel-main { padding: var(--fr-space-5) 18px 18px 24px; }
+
+  .fr-hero { font-size: var(--fr-text-size-hero); line-height: var(--fr-line-hero); letter-spacing: -.02em; font-weight: var(--fr-weight-strong); }
+  .fr-hero > span { display: block; color: var(--fr-text-3); font-weight: var(--fr-weight-regular); }
+  .fr-note { font-size: var(--fr-text-size-note); line-height: var(--fr-line-note); }
+  .fr-small { font-size: var(--fr-text-size-small); line-height: var(--fr-line-small); }
+  .fr-medium { font-weight: var(--fr-weight-medium); }
+  .fr-quiet { color: var(--fr-text-2); }
+  .fr-faint { color: var(--fr-text-3); }
+  .fr-ok { color: var(--fr-ok); }
+  .fr-warn { color: var(--fr-warn); }
+  .fr-danger { color: var(--fr-danger); }
+  .fr-prose { max-width: var(--fr-width-text); }
+  .fr-num { text-align: end; white-space: nowrap; }
+  .fr-cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  /* Read aloud, not shown */
+  .fr-hidden-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .fr-skip { position: absolute; top: var(--fr-space-2); left: var(--fr-space-2); z-index: var(--fr-layer-tip); padding: var(--fr-space-2) var(--fr-space-4); border-radius: var(--fr-corner-control); background: var(--fr-over); color: var(--fr-text); }
+  /* Words for paper, like which rows were printed */
+  @media not print { .fr-only-print { display: none !important; } }
+  .fr-skip:not(:focus) { clip-path: inset(50%); }
+
+  /* Icons: 24 by 24 line drawings (Lucide) at 18px, or 15px beside small text */
+  .fr-icon { width: 1.125rem; height: 1.125rem; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .fr-icon-small { width: .9375rem; height: .9375rem; stroke-width: 1.8; }
+
+  /* ---------- the two kinds of glass ---------- */
+
+  .fr-panel {
+    position: relative; min-width: 0;
+    border: 1px solid var(--fr-edge); border-radius: var(--fr-corner-panel);
+    background: linear-gradient(155deg, var(--fr-haze), var(--fr-haze-end) 70%) var(--fr-frost);
+  }
+  .fr-panel-clear, .fr-panel-main { background: var(--fr-clear); }
+  /* The main panel: one on a page, the thing to do now. It has the swept corner. */
+  .fr-panel-main { --corner: calc(var(--fr-corner-sweep) * 2 / 3); border-top-left-radius: var(--corner); padding: var(--fr-space-5) var(--fr-space-6) var(--fr-space-6) calc(var(--fr-space-6) + 6px); display: grid; gap: var(--fr-space-4); align-content: start; }
+  /* A main panel that holds a list and nothing else, edge to edge */
+  .fr-panel-list { padding: 0; gap: 0; }
+  .fr-panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--fr-space-1) var(--fr-space-3); min-height: 2.75rem; padding: var(--fr-space-2) var(--fr-space-5); }
+  .fr-panel-head > :last-child:not(:first-child) { margin-inline-start: auto; }
+  .fr-panel-body { padding: 0 var(--fr-space-5) var(--fr-space-4); }
+  .fr-list.fr-panel-body { padding-bottom: 10px; }
+  .fr-panel-body:first-child { padding-top: var(--fr-space-4); }
+  .fr-panel-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--fr-space-2) var(--fr-space-5); padding: 6px var(--fr-space-5); border-top: 1px solid var(--fr-line); }
+
+  /* The lit edge of clear glass: one hairline, brightest at the top left. A browser that cannot
+     cut the hairline out keeps the plain border. */
+  @supports (mask-composite: exclude) {
+    .fr-panel-clear, .fr-panel-main, .fr-nav-link[aria-current]:not([aria-current=false]), .fr-timeline-pane { border-color: transparent; }
+    .fr-panel-clear::after, .fr-panel-main::after, .fr-nav-link[aria-current]:not([aria-current=false])::after, .fr-step:is([aria-selected=true], [aria-pressed=true], [data-state=selected])::after, .fr-timeline-pane::after {
+      content: ""; position: absolute; inset: -1px; padding: 1px; border-radius: inherit; pointer-events: none;
+      background: linear-gradient(128deg, var(--fr-lit), var(--fr-control) 30%, var(--fr-edge) 62%);
+      mask: linear-gradient(currentColor 0 0) content-box exclude, linear-gradient(currentColor 0 0);
+    }
+  }
+
+  /* ---------- shell ----------
+     <div class="fr-app">
+       <a class="fr-brand"> <span class="fr-mark"></span> <span>Name</span> </a>
+       <header class="fr-top"> ... </header>
+       <aside class="fr-side"> <nav class="fr-nav"> ... </nav> </aside>
+       <main class="fr-work"> <div class="fr-scroll"> <div class="fr-page"> ... </div></div></main>
+     </div> */
+
+  .fr-app {
+    position: relative; height: 100dvh; display: grid;
+    grid-template: var(--fr-height-bar) minmax(0, 1fr) / var(--fr-width-side) auto minmax(0, 1fr);
+    background: radial-gradient(760px 600px at 0 0, var(--fr-haze-shell), transparent) var(--fr-shell);
+  }
+  .fr-brand { grid-area: 1 / 1; display: flex; align-items: center; gap: 10px; padding-inline: 18px var(--fr-space-3); min-width: 0; color: var(--fr-text); font-size: var(--fr-text-size-title); line-height: var(--fr-line-title); font-weight: var(--fr-weight-strong); letter-spacing: -.01em; text-decoration: none; }
+  /* The place of the program's logo: 24px here, 48px with fr-mark-large (first start, about).
+     The small one is the picture made for the pixels it gets: 24, 32 or 48. Never shrink the large one.
+     Put the 24px drawing inside, with its own alt text empty: the name stands beside it.
+     Left empty, it shows the mark of the nearest data-app, on paper too. A program that is not in
+     marks/ puts its own logo inside; until it has one, a dashed square keeps the place. */
+  [data-app="flow"] { --fr-mark: image-set(url("marks/flow-24.png") 1x, url("marks/flow-32.png") 1.34x, url("marks/flow-48.png") 2x); --fr-mark-large: url("marks/flow-large.svg"); }
+  .fr-mark { flex: none; display: grid; place-items: center; width: 24px; height: 24px; }
+  .fr-mark-large { width: 48px; height: 48px; }
+  .fr-mark > * { width: 100%; height: 100%; }
+  .fr-mark:empty { background: var(--fr-mark) center / 100% 100% no-repeat; print-color-adjust: exact; }
+  .fr-mark-large:empty { background-image: var(--fr-mark-large); }
+  :root:not([data-app="flow"]) .fr-mark:empty { border: 1px dashed var(--fr-control); border-radius: 22%; }
+  .fr-top { grid-area: 1 / 3; display: flex; align-items: center; gap: var(--fr-space-2); padding: 0 var(--fr-space-4) 0 44px; min-width: 0; }
+  .fr-top > .fr-field { flex: 0 1 18.75rem; }
+  .fr-top-end { margin-inline-start: auto; display: flex; gap: var(--fr-space-1); }
+  .fr-side { grid-area: 2 / 1; display: flex; flex-direction: column; gap: var(--fr-space-3); padding: 10px var(--fr-space-3) var(--fr-space-4); min-height: 0; overflow: auto; }
+  .fr-side-end { margin-top: auto; }
+  .fr-side-text { padding-inline: 10px; }
+
+  /* The work area, with the swept corner and light gathered on its arc */
+  .fr-work { position: relative; grid-area: 2 / 2 / auto / -1; min-width: 0; overflow: hidden; background: var(--fr-clear); border: 0 solid var(--fr-edge); border-width: 1px 0 0 1px; border-top-left-radius: var(--fr-corner-sweep); }
+  @supports (mask-composite: exclude) {
+    .fr-work { border-width: 0; }
+    .fr-work::before, .fr-work::after {
+      content: ""; position: absolute; inset: 0; z-index: var(--fr-layer-raised); padding: 1px 0 0 1px; border-radius: inherit; pointer-events: none;
+      background: radial-gradient(520px 520px at 14px 14px, var(--fr-lit) 5%, var(--fr-control) 34%, var(--fr-edge));
+      mask: linear-gradient(currentColor 0 0) content-box exclude, linear-gradient(currentColor 0 0);
+    }
+    .fr-work::after { inset: 5px 0 0 5px; border-top-left-radius: calc(var(--fr-corner-sweep) - 5px); background: radial-gradient(190px 190px at 12px 12px, var(--fr-edge) 20%, transparent); }
+  }
+  .fr-scroll { height: 100%; overflow: auto; padding: 22px var(--fr-space-6) var(--fr-space-5); scrollbar-gutter: stable; }
+  /* A page has a widest width, so a row can be followed with the eye on a big screen.
+     fr-page-wide is only for a table with many columns. */
+  .fr-page { max-width: var(--fr-width-page); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--fr-space-4); }
+  .fr-page-wide { max-width: none; }
+  /* A report: a page without the window. It starts with <p class="fr-brand">. */
+  .fr-report { margin-inline: auto; padding: var(--fr-space-6); }
+  .fr-report > .fr-brand { padding: 0; font-size: var(--fr-text-size-body); line-height: var(--fr-line-body); }
+  .fr-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--fr-space-2) var(--fr-space-4); min-height: var(--fr-height-control); }
+  .fr-head > :first-child { flex: 1 1 14rem; min-width: 0; }
+  .fr-head > h1:first-child { flex-basis: 10rem; }
+  .fr-head > :last-child:not(:first-child) { margin-inline-start: auto; }
+  .fr-head p { color: var(--fr-text-2); max-width: var(--fr-width-text); }
+
+  /* Sidebar items */
+  .fr-nav { display: flex; flex-direction: column; gap: 2px; }
+  .fr-nav-title { padding: var(--fr-space-3) 10px var(--fr-space-1); color: var(--fr-text-3); font-size: var(--fr-text-size-small); line-height: var(--fr-line-small); font-weight: var(--fr-weight-regular); }
+  .fr-nav-link { position: relative; display: flex; align-items: center; gap: 11px; width: 100%; min-height: var(--fr-height-control); padding: 0 9px; border: 1px solid transparent; border-radius: var(--fr-corner-control); background: none; color: var(--fr-text-2); font-weight: var(--fr-weight-medium); text-align: start; text-decoration: none; cursor: pointer; transition: color var(--fr-time-fast), background-color var(--fr-time-fast); }
+  .fr-nav-link:hover { background: var(--fr-hover); color: var(--fr-text); }
+  .fr-nav-link:active { background: var(--fr-press); }
+  .fr-nav-link[aria-current]:not([aria-current=false]) { background: var(--fr-clear); color: var(--fr-text); }
+  .fr-nav-link[aria-current]:not([aria-current=false]) > .fr-icon { color: var(--fr-accent); }
+  .fr-nav-count { margin-inline-start: auto; color: var(--fr-text-3); font-size: var(--fr-text-size-small); line-height: var(--fr-line-small); font-weight: var(--fr-weight-regular); }
+  /* Narrow windows show four items and More; mark the rest fr-nav-extra. More opens an fr-menu. */
+  .fr-nav-more { display: none; }
+
+  /* Icons only: for a canvas or a wide table that needs the room. The name of an item shows beside
+     it under the pointer and on focus. A low window cannot show that without cutting it off, so
+     there the sidebar keeps its words. */
+  @media screen and (min-width: 47.51em) and (min-height: 37.5em) {
+    .fr-app-rail { grid-template-columns: var(--fr-width-rail) auto minmax(0, 1fr); }
+    .fr-app-rail > .fr-brand { grid-column: 1 / 3; }
+    .fr-app-rail > .fr-side { overflow: visible; z-index: var(--fr-layer-menu); }
+    .fr-app-rail .fr-nav-link { justify-content: center; padding: 0; }
+    .fr-app-rail .fr-nav-link > :not(.fr-icon) { position: absolute; left: calc(100% + var(--fr-space-2)); margin: 0; padding: 5px 9px; border: 1px solid var(--fr-edge); border-radius: var(--fr-corner-small); background: var(--fr-over); color: var(--fr-text); font-size: var(--fr-text-size-small); line-height: var(--fr-line-small); white-space: nowrap; opacity: 0; visibility: hidden; }
+    .fr-app-rail .fr-nav-link:is(:hover, :focus-visible) > :not(.fr-icon) { opacity: 1; visibility: visible; }
+    .fr-app-rail .fr-nav-link > .fr-nav-count { display: none; }
+    .fr-app-rail .fr-nav-title { height: 1px; margin: var(--fr-space-2) 10px; padding: 0; background: var(--fr-line); overflow: hidden; color: transparent; }
+    .fr-app-rail .fr-side-text { display: none; }
+    .fr-app-rail .fr-nav ~ .fr-nav { margin-top: auto; }
+  }
+
+  /* ---------- buttons ---------- */
+
+  .fr-button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: var(--fr-space-2); min-height: var(--fr-height-control); padding: 0 15px; border: 1px solid var(--fr-edge); border-radius: var(--fr-corner-control); background: transparent; color: var(--fr-text); font-weight: var(--fr-weight-medium); text-align: center; text-decoration: none; cursor: pointer; transition: background-color var(--fr-time-fast), border-color var(--fr-time-fast), color var(--fr-time-fast); }
+  .fr-button:hover { background: var(--fr-hover); border-color: var(--fr-control); }
+  .fr-button:active { background: var(--fr-press); }
+  /* Its menu is open: it stays down. A button that is switched on is picked: clear glass. */
+  .fr-button[data-state=open]:not(.fr-button-main, .fr-button-risk-final) { background: var(--fr-press); }
+  .fr-button[aria-pressed=true]:not(:disabled) { background: var(--fr-clear); border-color: var(--fr-control); color: var(--fr-text); }
+  /* One main button on a page or in a dialog */
+  .fr-button-main { background: var(--fr-accent); border-color: transparent; color: var(--fr-on-accent); font-weight: var(--fr-weight-strong); }
+  .fr-button-main:hover { background: var(--fr-accent-hover); border-color: transparent; }
+  .fr-button-main:active { background: color-mix(in srgb, var(--fr-accent-hover) 82%, var(--fr-text)); }
+  .fr-button-quiet { border-color: transparent; color: var(--fr-text-2); }
+  .fr-button-quiet:hover { border-color: transparent; color: var(--fr-text); }
+  /* Risky: words in the danger colour. The last step of a risky action, inside a dialog: filled. */
+  .fr-button-risk { color: var(--fr-danger); }
+  .fr-button-risk-final { background: var(--fr-danger); border-color: transparent; color: var(--fr-on-danger); font-weight: var(--fr-weight-strong); }
+  .fr-button-risk-final:hover { background: color-mix(in srgb, var(--fr-danger) 90%, var(--fr-text)); border-color: transparent; }
+  .fr-button-risk-final:active { background: color-mix(in srgb, var(--fr-danger) 82%, var(--fr-text)); }
+  .fr-button-small { white-space: nowrap; min-height: var(--fr-height-small); padding: 0 11px; border-radius: var(--fr-corner-small); font-size: var(--fr-text-size-note); line-height: var(--fr-line-note); }
+  .fr-button-large { min-height: var(--fr-height-large); padding: 0 22px; font-size: var(--fr-text-size-title); line-height: var(--fr-line-title); }
+  /* Only an icon: give it aria-label, and a tooltip with the same words */
+  .fr-button-icon { flex: none; width: var(--fr-height-control); padding: 0; }
+  .fr-button-icon.fr-button-small { width: var(--fr-height-small); }
+  .fr-button:is(:disabled, [aria-disabled=true]) { background: var(--fr-rest); border-color: transparent; color: var(--fr-text-3); font-weight: var(--fr-weight-medium); cursor: not-allowed; }
+
+  /* ---------- fields ----------
+     On the input, select or textarea itself, or on a wrapper with an icon, an input and a key. */
+
+  .fr-label { display: block; margin-bottom: 6px; font-size: var(--fr-text-size-note); line-height: var(--fr-line-note); font-weight: var(--fr-weight-medium); }
+  .fr-field { display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0; min-height: var(--fr-height-control); padding: 0 var(--fr-space-3); border: 1px solid var(--fr-control); border-radius: var(--fr-corner-control); background-color: var(--fr-clear); color: var(--fr-text); text-align: start; transition: border-color var(--fr-time-fast); }
+  textarea.fr-field { display: block; min-height: 5.5rem; padding-block: var(--fr-space-2); resize: vertical; }
+  .fr-field > input { flex: 1; width: 100%; min-width: 0; min-height: calc(var(--fr-height-control) - 2px); padding: 0; border: 0; outline: 0; background: none; }
+  .fr-field > .fr-icon { color: var(--fr-text-3); }
+  button.fr-field { cursor: pointer; }
+  button.fr-field > .fr-icon:last-child { margin-inline-start: auto; }
+  .fr-field:hover { border-color: var(--fr-text-2); }
+  .fr-field:is(input, textarea, select, button):focus-visible, .fr-field:has(> input:focus) { outline: 2px solid var(--fr-accent); outline-offset: -1px; border-color: var(--fr-accent); }
+  .fr-field:is([aria-invalid=true], :has(> [aria-invalid=true])) { border-color: var(--fr-danger); }
+  .fr-field:is([aria-invalid=true]:focus-visible, :has(> [aria-invalid=true]:focus)) { outline-color: var(--fr-danger); }
+  .fr-field:is(:disabled, :has(> input:disabled)) { background-color: var(--fr-rest); border-color: transparent; color: var(--fr-text-3); cursor: not-allowed; }
+  .fr-field-large { min-height: var(--fr-height-large); padding-inline: 15px; }
+  select.fr-field {
+    appearance: none; padding-inline-end: 2.25rem; cursor: pointer;
+    background-image: linear-gradient(45deg, transparent 41%, var(--fr-text-2) 41% 59%, transparent 59%), linear-gradient(-45deg, transparent 41%, var(--fr-text-2) 41% 59%, transparent 59%);
+    background-size: 6px 6px; background-repeat: no-repeat; background-position: right 18px center, right 13px center;
+  }
+  select.fr-field option { background: var(--fr-over); color: var(--fr-text); }
+  .fr-hint { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--fr-text-2); font-size: var(--fr-text-size-small); line-height: var(--fr-line-small); }
+  /* What is wrong and how to put it right, tied to the field with aria-describedby */
+  .fr-hint-error { color: var(--fr-danger); }
+  .fr-key { padding: 0 5px; border: 1px solid var(--fr-edge); border-radius: var(--fr-corner-check); color: var(--fr-text-3); font: var(--fr-weight-regular) var(--fr-text-size-small)/1.125rem var(--fr-font-sans); white-space: nowrap; }
+
+  /* The search field of the top bar. In a narrow window only a button is left, and the field opens
+     over the bar: set data-state="open" and move the focus into it. Escape closes it.
+     <header class="fr-top">
+       <div class="fr-field fr-search" role="search"> icon <input aria-label="Find a file"> <kbd class="fr-key">Ctrl K</kbd>
+         <button class="fr-button fr-button-quiet fr-button-icon fr-button-small fr-search-close" aria-label="Close search"></button> </div>
+       <div class="fr-top-end"> <button class="fr-button fr-button-quiet fr-button-icon fr-search-open" aria-label="Find a file"></button> .. </div>
+     </header> */
+  .fr-search-open, .fr-search-close { display: none; }
+
+  /* ---------- tick box, round choice, switch ----------
+     <input type="checkbox" class="fr-check">, type="radio", or class="fr-switch" with role="switch".
+     Or a Radix part with the same class: its data-state is read too, and its indicator is not needed.
+     Give each a <label>: the words are then part of the target. */
+
+  :where(.fr label[for]) { cursor: pointer; }
+  .fr-option { display: inline-flex; align-items: center; gap: 10px; min-height: 1.75rem; cursor: pointer; }
+  .fr-check, .fr-switch { appearance: none; position: relative; flex: none; margin: 0; padding: 0; border: 1px solid var(--fr-control); background: var(--fr-clear); cursor: pointer; transition: background-color var(--fr-time-fast), border-color var(--fr-time-fast); }
+  .fr-check { width: 18px; height: 18px; border-radius: var(--fr-corner-check); }
+  /* 18 to look at, 26 to hit */
+  .fr-check::before { content: ""; position: absolute; inset: -5px; }
+  .fr-check:is([type=radio], [role=radio]) { border-radius: 50%; }
+  .fr-switch { width: 40px; height: 24px; border-radius: 12px; }
+  .fr-switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--fr-text-2); transition: translate var(--fr-time-fast) var(--fr-ease), background-color var(--fr-time-fast); }
+  .fr-check:hover, .fr-switch:hover { border-color: var(--fr-text); }
+  :is(.fr-check, .fr-switch):is(:checked, :indeterminate:not([type=radio]), [data-state=checked], [data-state=indeterminate]) { background: var(--fr-accent); border-color: var(--fr-accent); }
+  :is(.fr-check, .fr-switch):is(:checked, :indeterminate:not([type=radio]), [data-state=checked], [data-state=indeterminate]):hover { background: var(--fr-accent-hover); border-color: var(--fr-accent-hover); }
+  :is(.fr-check, .fr-switch):is(:checked, :indeterminate:not([type=radio]), [data-state=checked], [data-state=indeterminate]):active { background: color-mix(in srgb, var(--fr-accent-hover) 82%, var(--fr-text)); }
+  .fr-check:is(:checked, [data-state=checked])::after { content: ""; position: absolute; left: 5px; top: 1.5px; width: 5px; height: 9px; border: solid var(--fr-on-accent); border-width: 0 2px 2px 0; rotate: 42deg; }
+  .fr-check:is(:indeterminate:not([type=radio]), [data-state=indeterminate])::after { content: ""; position: absolute; inset: 7px 3px auto; width: auto; height: 2px; border: 0; background: var(--fr-on-accent); rotate: none; }
+  .fr-check:is([type=radio]:checked, [role=radio][data-state=checked])::after { left: 4px; top: 4px; width: 8px; height: 8px; border: 0; border-radius: 50%; background: var(--fr-on-accent); rotate: none; }
+  .fr-switch:is(:checked, [data-state=checked])::after { translate: 16px; background: var(--fr-on-accent); }
+  :is(.fr-check, .fr-switch):is(:disabled, [data-disabled]):is(*, :checked, :indeterminate, [data-state]):is(*, :hover, :active) { background: var(--fr-rest); border-color: transparent; cursor: not-allowed; }
+  .fr-check:disabled:is(*, :checked, [data-state])::after { border-color: var(--fr-text-3); }
+  .fr-switch:disabled:is(*, :checked, [data-state])::after, .fr-check:disabled:is(:indeterminate:not([type=radio]), [type=radio]:checked, [data-state=indeterminate], [role=radio][data-state=checked])::after { background: var(--fr-text-3); }
+
+  /* ---------- tabs and chips ---------- */
+
+  .fr-tabs { display: inline-flex; gap: 2px; max-width: 100%; padding: 2px; border: 1px solid var(--fr-edge); border-radius: var(--fr-corner-control); background: linear-gradient(155deg, var(--fr-haze), var(--fr-haze-end) 70%) var(--fr-frost); overflow: auto hidden; }
+  .fr-tab { min-height: 2rem; padding: 0 13px; border: 1px solid transparent; border-radius: var(--fr-corner-small); background: none; color: var(--fr-text-2); font-size: var(--fr-text-size-note); line-height: var(--fr-line-note); font-weight: var(--fr-weight-medium); white-space: nowrap; cursor: pointer; }
+  .fr-tab:hover { background: var(--fr-hover); color: var(--fr-text); }
+  .fr-tab:active { background: var(--fr-press); }
+  .fr-tab:is([aria-selected=true], [aria-pressed=true], [data-state=active]) { background: var(--fr-clear); border-color: var(--fr-control); color: var(--fr-text); }
+  .fr-tab:focus-visible { outline-offset: -2px; }
+  .fr-tab > span { margin-inline-start: 5px; color: var(--fr-text-3); font-weight: var(--fr-weight-regular); }
+  .fr-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 1.75rem; padding: 0 10px; border: 1px solid var(--fr-edge); border-radius: var(--fr-corner-small); background: none; color: var(--fr-text-2); font-size: var(--fr-text-size-note); line-height: var(--fr-line-note); cursor: pointer; }
+  .fr-chip:hover { background: var(--fr-hover); border-color: var(--fr-control); color: var(--fr-text); }
+  .fr-chip:active { background: var(--fr-press); }
+  /* A picked chip also gets a tick, so colour is not the only sign */
+  .fr-chip:is([aria-pressed=true], [data-state=on]) { background: var(--fr-clear); border-color: var(--fr-control); color: var(--fr-text); }
+  .fr-chip:is([aria-pressed=true], [data-state=on]) > .fr-icon { color: var(--fr-accent); }
+
+  /* ---------- menu, tooltip, toast: the things on top ---------- */
+
+  .fr-menu { z-index: var(--fr-layer-menu); min-width: 12.5rem; max-width: calc(100vw - 16px); max-height: min(28rem, calc(100dvh - 16px)); overflow: auto; margin: 0; padding: 3px; border: 1px solid var(--fr-edge); border-radius: var(--fr-corner-control); background: var(--fr-over); color: var(--fr-text); box-shadow: var(--fr-shadow) var(--fr-shade); list-style: none; }
+  .fr-menu-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 2.125rem; padding: 0 10px; border: 0; border-radius: var(--fr-corner-small); background: none; color: var(--fr-text); text-align: start; text-decoration: none; cursor: pointer; }
+  .fr-menu-item > .fr-icon { color: var(--fr-text-2); }
+  .fr-menu-item:is(:hover, :focus-visible, [data-highlighted]) { background: var(--fr-hover); }
+  .fr-menu-item:active { background: var(--fr-press); }
+  .fr-menu-item:focus-visible { outline-offset: -2px; }
+  .fr-menu-item[data-highlighted] { outline: 0; box-shadow: inset 0 0 0 1px var(--fr-control); }
+  .fr-menu-item:is([aria-selected=true], [aria-checked=true], [data-state=checked]) > .fr-icon:last-child { margin-inline-start: auto; color: var(--fr-accent); }
+  .fr-menu-item-risk, .fr-menu-item-risk > .fr-icon { color: var(--fr-danger); }
+  .fr-menu-item:is(:disabled, [aria-disabled=true], [data-disabled]) { background: none; color: var(--fr-text-3); cursor: not-allowed; }
+  .fr-menu-line { height: 1px; margin: 3px 8px; border: 0; background: var(--fr-line); }
+
+  /* What More in the narrow bar opens: right above the bar, or right under it in a low window */
+  .fr-menu-more { inset: auto var(--fr-space-2) calc(3.125rem + 13px + var(--fr-space-2)) auto; }
+
+  /* Tooltip: inside the button it names. For a tooltip a program places itself (Radix), use
+     class="fr-tip" data-state="open". Escape must close it: that part is up to the program. */
+  .fr-tip { z-index: var(--fr-layer-tip); padding: 5px 9px; border: 1px solid var(--fr-edge); border-radius: var(--fr-corner-small); background: var(--fr-over); color: var(--fr-text); font-size: var(--fr-text-size-small); line-height: var(--fr-line-small); font-weight: var(--fr-weight-regular); white-space: nowrap; }
+  .fr-button > .fr-tip { position: absolute; top: calc(100% + 7px); right: 0; opacity: 0; visibility: hidden; transition: opacity var(--fr-time-fast), visibility var(--fr-time-fast); }
+  .fr-button > .fr-tip::before { content: ""; position: absolute; inset: -9px 0 100%; }
+  .fr-button:is(:hover, :focus-visible) > .fr-tip { opacity: 1; visibility: visible; transition-delay: 200ms; }
+
+  /* Toast: short news with at most one action, and Close. Never for an error that needs an answer.
+     It stays 10 seconds, and longer while the pointer or the focus is on it: the program does that.
+     <ul class="fr-toasts" role="status"> <li class="fr-toast"> icon <span class="fr-grow">212 files moved</span>
+       <button class="fr-button fr-button-small">Undo</button> <button .. fr-button-icon aria-label="Close"></button> </li> </ul> */
+  .fr-toasts { position: fixed; right: var(--fr-space-4); bottom: var(--fr-space-4); z-index: var(--fr-layer-toast); display: grid; gap: var(--fr-space-2); width: min(27.5rem, calc(100vw - 32px)); margin: 0; padding: 0; list-style: none; }
+  .fr-toast { display: flex; align-items: center; gap: var(--fr-space-3); min-height: 2.875rem; padding: 7px 8px 7px 14px; border: 1px solid var(--fr-edge); border-radius: var(--fr-corner-control); background: var(--fr-over); color: var(--fr-text); box-shadow: var(--fr-shadow) var(--fr-shade); animation: fr-rise var(--fr-time-wipe) var(--fr-ease); }
+
+  /* Notice: stays on the page until it is dealt with */
+  .fr-notice { display: flex; align-items: flex-start; gap: 11px; padding: 13px 15px; border: 1px solid var(--fr-edge); border-radius: var(--fr-corner-control); }
+  .fr-notice p { color: var(--fr-text-2); font-size: var(--fr-text-size-note); line-height: var(--fr-line-note); }
+  .fr-notice > .fr-button { align-self: center; }
+  .fr-notice-warn > .fr-icon { color: var(--fr-warn); }
+  .fr-notice-ok > .fr-icon { color: var(--fr-ok); }
+  .fr-notice-danger { border-color: var(--fr-danger); }
+  .fr-notice-danger > .fr-icon { color: var(--fr-danger); }
+
+  /* ---------- dialog ----------
+     Best: <dialog class="fr-dialog fr-panel fr-panel-clear"> opened with showModal().
+     Or an fr-scrim around it (Radix: Overlay around Content). The program behind it frosts over.
+     The blur is only ever in this one layer. It is worked out once while nothing moves behind it,
+     so a long list behind a dialog costs nothing. Do not blur anything else. */
+
+  .fr-scrim { position: fixed; inset: 0; z-index: var(--fr-layer-dialog); display: grid; place-items: center; padding: var(--fr-space-5); background: var(--fr-scrim); backdrop-filter: blur(9px) saturate(.6); animation: fr-appear var(--fr-time-wipe) ease-out; }
+  .fr-dialog::backdrop { background: var(--fr-scrim); backdrop-filter: blur(9px) saturate(.6); animation: fr-appear var(--fr-time-wipe) ease-out; }
+  /* A question on top of a dialog: a second scrim, but no second blur */
+  .fr-scrim .fr-scrim, .fr-scrim .fr-dialog::backdrop, .fr-scrim ~ .fr-scrim, .fr-dialog .fr-scrim { backdrop-filter: none; }
+  .fr-dialog[open] .fr-dialog::backdrop, .fr-dialog[open] ~ .fr-dialog::backdrop { backdrop-filter: none; }
+  .fr-dialog { width: min(var(--fr-width-dialog), 100%); max-width: calc(100vw - 20px); max-height: calc(100dvh - 40px); padding: 0; border-top-left-radius: calc(var(--fr-corner-sweep) * 2 / 3); color: var(--fr-text); box-shadow: var(--fr-shadow) var(--fr-shade); animation: fr-rise var(--fr-time-wipe) var(--fr-ease); }
+  dialog.fr-dialog { position: fixed; margin: auto; overflow: visible; }
+  .fr-dialog:is(:not(dialog), [open]) { display: flex; flex-direction: column; }
+  .fr-dialog-small { width: min(calc(var(--fr-width-dialog) / 2), 100%); }
+  .fr-dialog-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--fr-space-3) var(--fr-space-4); padding: 22px 24px var(--fr-space-3) 34px; }
+  .fr-dialog-head > :first-child { flex: 1 1 14rem; min-width: 0; }
+  .fr-dialog-head > .fr-field { flex: 0 1 15.5rem; }
+  .fr-dialog-head h2 { font-size: var(--fr-text-size-large); line-height: var(--fr-line-large); letter-spacing: -.01em; }
+  .fr-dialog-head p { color: var(--fr-text-2); }
+  .fr-dialog-body { flex: 0 1 auto; min-height: 0; overflow: auto; padding: 2px var(--fr-space-5) var(--fr-space-4); }
+  .fr-dialog-small .fr-dialog-body { padding-inline: 34px 24px; }
+  .fr-dialog-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; padding: 14px var(--fr-space-5) var(--fr-space-4) 24px; border-top: 1px solid var(--fr-line); }
+  .fr-dialog-foot > p { flex: 1 1 14rem; color: var(--fr-text-2); font-size: var(--fr-text-size-note); line-height: var(--fr-line-note); }
+
+  /* ---------- table and lists ---------- */
+
+  /* Around a table: gives the picked row room for its edge, and scrolls sideways when it must.
+     When it scrolls and its rows cannot take the focus, add tabindex="0", role="region" and a name. */
+  .fr-table-wrap { overflow: auto; padding: 0 6px 6px; border-radius: inherit; }
+  /* A long table scrolls by itself and its head stays. --around is the height of everything else on
+     the page, so that the end of the table is in sight. */
+  .fr-table-long { max-height: max(20rem, calc(100dvh - var(--around, 14rem))); }
+  .fr-table-long thead { position: sticky; top: 0; z-index: var(--fr-layer-raised); background: linear-gradient(90deg, var(--fr-haze), var(--fr-haze-end)) var(--fr-frost); }
+  .fr-table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: start; }
+  .fr-table th { padding: 9px var(--fr-space-3); border-bottom: 1px solid var(--fr-line); color: var(--fr-text-2); font-size: var(--fr-text-size-small); line-height: var(--fr-line-small); font-weight: var(--fr-weight-medium); text-align: start; white-space: nowrap; }
+  .fr-table td { height: var(--fr-height-row); padding: 4px var(--fr-space-3); border-bottom: 1px solid var(--fr-line); font-size: var(--fr-text-size-note); line-height: var(--fr-line-note); }
+  .fr-table :is(th, td).fr-num { text-align: end; }
+  .fr-table tbody tr:last-child > * { border-bottom-color: transparent; }
+  .fr-table .fr-check { display: block; }
+
+  /* Rows made on demand: past some hundreds of rows, only make the rows that are in view.
+     Then every row must have one height and every column one width, or things jump while scrolling:
+     one line per cell, widths from a colgroup, and a min-width on the table for narrow windows.
+     Show the whole text of the focused row somewhere, because a cell may cut it.
+     Two gap rows stand for the rows that are not made. They are left out on paper, so a program
+     makes the rows to print itself (see Long table in the guide).
+       <div class="fr-table-wrap fr-table-long">
+       <table class="fr-table fr-table-fixed" role="grid" aria-multiselectable="true" aria-rowcount="5001" aria-label="Files">
+         <colgroup> <col style="width: 2.75rem"> <col> <col style="width: 6rem"> </colgroup>
+         <thead> <tr aria-rowindex="1"> <th><input type="checkbox" class="fr-check" aria-label="Pick all 5,000 files"></th> .. </tr> </thead>
+         <tbody>
+           <tr class="fr-table-gap" aria-hidden="true" style="--gap: 4000px"> <td colspan="3"></td> </tr>
+           <tr aria-rowindex="102" aria-selected="true" tabindex="0"> <td><input type="checkbox" class="fr-check" tabindex="-1" aria-label="Pick Invoice 101.pdf" checked></td> .. </tr>
+           ..
+         </tbody> </table> </div>
+     aria-rowindex counts the head as row 1. Exactly one row has tabindex="0", all others -1.
+     The program handles: arrow up and down, Page up and down, Home, End, Space, Shift with an arrow
+     or a click, and Ctrl+A. */
+  .fr-table-fixed { table-layout: fixed; }
+  .fr-table-fixed :is(th, td) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fr-table-gap > td { height: var(--gap, 0); padding: 0; border: 0; }
+
+  /* Rows that can be picked: aria-selected on the row, true or false. That is only allowed inside
+     role="grid" on the table. More than one at a time: aria-multiselectable="true" as well. */
+  .fr-table tbody tr[aria-selected] { cursor: pointer; }
+  .fr-table tbody tr[aria-selected]:hover > * { background: var(--fr-hover); border-bottom-color: transparent; }
+  .fr-table tbody tr[aria-selected]:active > * { background: var(--fr-press); }
+  .fr-table tbody tr:is([aria-selected]:hover, [aria-selected=true]) > :first-child { border-start-start-radius: var(--start, var(--fr-corner-control)); border-end-start-radius: var(--end, var(--fr-corner-control)); }
+  .fr-table tbody tr:is([aria-selected]:hover, [aria-selected=true]) > :last-child { border-start-end-radius: var(--start, var(--fr-corner-control)); border-end-end-radius: var(--end, var(--fr-corner-control)); }
+  .fr-table tbody tr[aria-selected]:focus-visible { outline-offset: -2px; border-radius: var(--fr-corner-control); }
+  .fr-table tbody tr[aria-selected=true] { --top: inset 0 1px 0 var(--fr-control); --bottom: inset 0 -1px 0 var(--fr-control); --none: inset 0 0 0 transparent; }
+  .fr-table tbody tr[aria-selected=true] > * { background: var(--fr-clear); border-bottom-color: transparent; color: var(--fr-text); box-shadow: var(--top), var(--bottom); }
+  .fr-table tbody tr[aria-selected=true] > :first-child { box-shadow: var(--top), var(--bottom), inset 1px 0 0 var(--fr-control); }
+  .fr-table tbody tr[aria-selected=true] > :last-child { box-shadow: var(--top), var(--bottom), inset -1px 0 0 var(--fr-control); }
+  .fr-table tbody tr[aria-selected=true] > :only-child { box-shadow: inset 0 0 0 1px var(--fr-control); }
+  .fr-table tbody tr:has(+ [aria-selected=true]) > * { border-bottom-color: transparent; }
+  /* Picked rows under each other become one block with thin lines inside */
+  .fr-table tbody tr[aria-selected=true]:has(+ [aria-selected=true]) { --end: 0; --bottom: var(--none); }
+  .fr-table tbody tr[aria-selected=true]:has(+ [aria-selected=true]) > * { border-bottom-color: var(--fr-line); }
+  .fr-table tbody tr[aria-selected=true] + [aria-selected=true] { --start: 0; --top: var(--none); }
+
+  /* A setting: name and help, then one control. The control goes under the name in a narrow window,
+     only a switch stays beside it.
+     <ul class="fr-list fr-panel-body">
+       <li class="fr-setting"> <div> <label for="keep">Keep old versions</label> <p class="fr-hint" id="keep-help">Then they are deleted.</p> </div>
+         <select class="fr-field" id="keep" aria-describedby="keep-help"> .. </select> </li>
+     </ul>
+     What is wrong goes in the place of the help, as fr-hint fr-hint-error. */
+  .fr-setting { display: flex; align-items: center; gap: var(--fr-space-2) var(--fr-space-5); min-height: 3.5rem; padding-block: 9px; border-top: 1px solid var(--fr-line); }
+  .fr-setting:first-child { border-top: 0; }
+  .fr-setting > :first-child { flex: 1; min-width: 0; font-weight: var(--fr-weight-medium); }
+  .fr-setting :is(.fr-hint, .fr-path) { margin-top: 1px; font-weight: var(--fr-weight-regular); }
+  .fr-setting > .fr-field { flex: none; width: var(--fr-width-setting); }
+  .fr-setting > :is(.fr-button, .fr-tabs) { flex: none; }
+
+  .fr-list { list-style: none; }
+  .fr-list:not(.fr-panel-body) { margin: 0; padding: 0; }
+  .fr-row { display: flex; align-items: center; gap: var(--fr-space-3); min-height: calc(var(--fr-height-row) - 4px); padding-block: 4px; border-top: 1px solid var(--fr-line); }
+  .fr-row:first-child:not(.fr-row-pick) { border-top: 0; }
+  .fr-row > .fr-icon { color: var(--fr-text-2); }
+  /* A row that is itself a button or link, or can be picked. Leave out the padding of the panel. */
+  .fr-row-pick { width: 100%; min-height: var(--fr-height-row); padding-inline: var(--fr-space-3); border: 1px solid transparent; border-radius: var(--fr-corner-control); background: none; color: var(--fr-text); text-align: start; text-decoration: none; cursor: pointer; }
+  .fr-row-pick:hover { background: var(--fr-hover); }
+  .fr-row-pick:active { background: var(--fr-press); }
+  .fr-row-pick:is([aria-selected=true], [aria-pressed=true], [aria-current=true]) { background: var(--fr-clear); border-color: var(--fr-control); }
+  /* Thousands of rows: what is not in view is not drawn */
+  .fr-list-long > * { content-visibility: auto; contain-intrinsic-size: auto var(--fr-height-row); }
+
+  /* A folder of rows that opens: frost while closed, clear while open.
+     <section class="fr-panel fr-group" data-state="open">
+       <div class="fr-panel-head"> tick box, icon, <h3><label for="..">name</label></h3>
+         <p class="fr-group-facts"> <span class="fr-path fr-cut">where</span> <span>count</span> <span>size</span> </p>
+         <button aria-expanded="true"> with the arrow down </button> </div>
+       <ul class="fr-list"> .. </ul>
+     </section> */
+  .fr-group { border-radius: var(--fr-corner-control); }
+  .fr-group + .fr-group { margin-top: var(--fr-space-2); }
+  .fr-group[data-state=open] { background: var(--fr-clear); }
+  .fr-group > .fr-panel-head { flex-wrap: nowrap; min-height: 3.125rem; padding: 0 var(--fr-space-2) 0 var(--fr-space-4); }
+  .fr-group-facts { flex: 1; min-width: 0; display: flex; align-items: baseline; justify-content: flex-end; gap: var(--fr-space-3); font-size: var(--fr-text-size-note); line-height: var(--fr-line-note); font-variant-numeric: tabular-nums; }
+  .fr-group-facts > * { white-space: nowrap; }
+  .fr-group-facts > .fr-path { margin-inline-end: auto; }
+  .fr-group-facts > :last-child:not(:only-child) { min-width: 3.75rem; text-align: end; }
+  .fr-group > .fr-list { padding: 0 14px 6px 46px; }
+  .fr-group > .fr-list > .fr-row:first-child { border-top: 1px solid var(--fr-line); }
+  .fr-group [aria-expanded] > .fr-icon { transition: rotate var(--fr-time-fast); }
+  .fr-group [aria-expanded=true] > .fr-icon { rotate: 180deg; }
+
+  /* One piece of work in a list, like a download: name and facts, two numbers, buttons, the bar below.
+     <article class="fr-job"> <div>name, facts</div> <span class="fr-num"></span> <span class="fr-num"></span>
+       <div class="fr-job-acts"></div> <div class="fr-parts"></div> </article> */
+  .fr-job { display: grid; grid-template-columns: minmax(0, 1fr) 5.75rem 5.75rem 6.5rem; gap: 6px 18px; align-items: center; padding: 14px 14px 14px var(--fr-space-5); border-top: 1px solid var(--fr-line); }
+  .fr-job:first-child { border-top: 0; }
+  .fr-job:not(:has(> :is(.fr-parts, .fr-progress))) { padding-block: 9px; }
+  .fr-job > :first-child { min-width: 0; }
+  .fr-job > :is(.fr-parts, .fr-progress) { grid-area: 2 / 1 / auto / 4; }
+  .fr-job-acts { grid-area: 1 / 4; display: flex; justify-content: flex-end; gap: var(--fr-space-1); }
+  .fr-job-acts > .fr-button-icon.fr-button-small { width: var(--fr-height-control); }
+  .fr-job:has(> :is(.fr-parts, .fr-progress)) > .fr-job-acts { grid-row: 1 / 3; }
+  .fr-job:has(> :is(.fr-parts, .fr-progress)) > .fr-num { align-self: start; }
+
+  /* A value that is hidden until the person asks, like a password. While hidden, do not put the real
+     value in the page. data-state="shown" wipes it clear. */
+  .fr-secret { display: inline-block; padding: 3px 9px; border: 1px solid transparent; border-radius: var(--fr-corner-check); background: var(--fr-rest); color: var(--fr-text-2); overflow-wrap: anywhere; }
+  .fr-secret[data-state=shown] { border-color: var(--fr-control); background: var(--fr-clear); color: var(--fr-text); animation: fr-wipe var(--fr-time-wipe) var(--fr-ease); }
+
+  /* Names and values */
+  .fr-facts { display: grid; align-items: baseline; grid-template-columns: minmax(5rem, max-content) minmax(0, 1fr); gap: 9px var(--fr-space-3); font-size: var(--fr-text-size-note); line-height: var(--fr-line-note); }
+  .fr-facts dt { color: var(--fr-text-3); }
+  .fr-facts dd { overflow-wrap: anywhere; }
+
+  /* How serious, 1 to 4: <span class="fr-level" data-level="3"><i></i><i></i><i></i><i></i> High</span> */
+  .fr-level { --on: var(--fr-text-2); display: inline-flex; align-items: baseline; gap: 1px; vertical-align: middle; white-space: nowrap; }
+  .fr-level > i { width: 3px; height: 5px; border-radius: 1px; background: var(--fr-rest); }
+  .fr-level > i:nth-child(2) { height: 8px; }
+  .fr-level > i:nth-child(3) { height: 11px; }
+  .fr-level > i:nth-child(4) { height: 14px; margin-inline-end: 7px; }
+  .fr-level[data-level="3"] { --on: var(--fr-warn); }
+  .fr-level[data-level="4"] { --on: var(--fr-danger); }
+  .fr-level > i:first-child, .fr-level:is([data-level="2"], [data-level="3"], [data-level="4"]) > i:nth-child(2), .fr-level:is([data-level="3"], [data-level="4"]) > i:nth-child(3), .fr-level[data-level="4"] > i:nth-child(4) { background: var(--on); }
+
+  /* ---------- progress ----------
+     The frost is what is left, the fine line is the edge of what is done. Always with words beside it.
+     When the length is not known, do not draw a bar: use fr-busy and words. */
+
+  /* <div class="fr-progress" role="progressbar" aria-label=".." aria-valuenow="46"><i style="--value: 46%"></i></div>
+     data-state: paused, done, problem, waiting */
+  .fr-progress { height: 8px; border-radius: 4px; background: var(--fr-rest); overflow: hidden; }
+  .fr-progress > i { display: block; width: var(--value, 0%); height: 100%; border-inline-end: 2px solid var(--fr-text); background: var(--fr-accent); transition: width 400ms linear; }
+  .fr-progress[data-state=waiting] > i { display: none; }
+  .fr-progress[data-state=paused] > i { border-color: var(--fr-text-2); background: var(--fr-text-3); }
+  .fr-progress[data-state=problem] > i { background: var(--fr-danger); }
+  .fr-progress[data-state=done] > i { width: 100%; border: 0; background: var(--fr-ok); }
+  /* Parts of one download: fr-progress inside, one role="img" with words on the outside.
+     A part that is full inside an unfinished download keeps the accent: data-state="full". */
+  .fr-parts { display: flex; gap: 3px; }
+  .fr-parts > .fr-progress { flex: 1; min-width: 0; height: 7px; border-radius: 2.5px; }
+  .fr-progress[data-state=full] > i { width: 100%; border: 0; }
+
+  /* Shares of a whole: <i style="flex: 74">. data-state="rest" is the part that stays.
+     The strip never stands alone: fr-strip-words under it says what a piece and its width mean. */
+  .fr-strip { display: flex; gap: 3px; height: 12px; }
+  .fr-strip > i { min-width: 4px; border-radius: 4px; background: var(--fr-accent); }
+  .fr-strip > i[data-state=rest] { background: var(--fr-rest); }
+  .fr-strip-words { display: flex; flex-wrap: wrap; gap: var(--fr-space-1) var(--fr-space-5); color: var(--fr-text-2); font-size: var(--fr-text-size-note); line-height: var(--fr-line-note); }
+  .fr-strip-words > span { display: inline-flex; align-items: center; gap: var(--fr-space-2); }
+  .fr-strip-words i { flex: none; width: 12px; height: 12px; border-radius: 4px; background: var(--fr-accent); }
+  .fr-strip-words i[data-state=rest] { background: var(--fr-rest); }
+
+  /* One square per item: <i data-state="done">, "now", "problem", or nothing for waiting.
+     Never more than 320 squares. Above that each square stands for 2, 5, 10, 20, 50, 100 ... items
+     (squares in tokens.json has the steps), and the words under it say so: One square is 20 files.
+     In half a page add fr-squares-tall, or 320 squares get too small to see. */
+  .fr-squares { display: grid; grid-template-rows: repeat(4, auto); grid-auto-flow: column; grid-auto-columns: minmax(0, 18px); gap: 3px; }
+  .fr-squares-tall { grid-template-rows: repeat(8, auto); }
+  .fr-squares > i { aspect-ratio: 1; border-radius: 24%; background: var(--fr-rest); }
+  .fr-squares > i[data-state=done] { background: color-mix(in srgb, var(--fr-accent) 80%, var(--fr-clear)); }
+  .fr-squares > i[data-state=now] { background: var(--fr-text); }
+  .fr-squares > i[data-state=problem] { background: var(--fr-danger); }
+
+  /* Hours of a day with a part of them chosen. The chosen part is clear glass, the rest fades.
+     It fades by colour, not by blur: blur belongs to dialogs.
+     <div class="fr-timeline" style="--from: 57%; --to: 85.5%">
+       <div class="fr-timeline-pane"></div>
+       <div class="fr-timeline-bars" aria-hidden="true"> <i style="--value: 40%" data-state="in"></i> .. </div>
+       <button class="fr-timeline-handle" role="slider" style="--at: var(--from)" aria-label="From" ..></button> and one for To
+       <div class="fr-timeline-scale"> <span style="--at: 0%">18:00</span> .. </div>
+     </div> */
+  .fr-timeline { position: relative; padding-block: 4px 22px; container-type: inline-size; }
+  .fr-timeline-pane { position: absolute; top: 0; left: var(--from, 0%); right: calc(100% - var(--to, 100%)); height: 72px; border: 1px solid var(--fr-control); border-radius: var(--fr-corner-panel) var(--fr-corner-small) var(--fr-corner-small); background: var(--fr-clear); }
+  .fr-timeline-bars { position: relative; display: flex; align-items: flex-end; gap: 2px; height: 64px; }
+  .fr-timeline-bars > i { flex: 1; min-width: 0; height: var(--value, 0%); border-radius: 2px; background: color-mix(in srgb, var(--fr-text-3) 34%, transparent); }
+  .fr-timeline-bars > i[data-state=in] { background: var(--fr-accent); }
+  .fr-timeline-handle { position: absolute; top: 18px; left: var(--at, 0%); width: 24px; height: 32px; margin: 0 0 0 -12px; padding: 0; border: 0; border-radius: var(--fr-corner-check); background: none; cursor: ew-resize; touch-action: none; }
+  .fr-timeline-handle::after { content: ""; position: absolute; inset: 4px 10px; border-radius: 2px; background: var(--fr-text-2); }
+  .fr-timeline-handle:is(:hover, :active, :focus-visible)::after { background: var(--fr-text); }
+  .fr-timeline-scale { position: absolute; inset: auto 0 0; height: var(--fr-line-small); color: var(--fr-text-3); font-size: var(--fr-text-size-small); line-height: var(--fr-line-small); }
+  .fr-timeline-scale > span { position: absolute; left: var(--at, 0%); translate: -50%; }
+  .fr-timeline-scale > span:first-child { translate: none; }
+  .fr-timeline-scale > span:last-child { translate: -100%; }
+  /* No room for every hour: every second one */
+  @container (max-width: 22rem) { .fr-timeline-scale > span:nth-child(even) { display: none; } }
+
+  /* Busy: a turning ring and words, inside role="status". With reduced motion it stands still. */
+  .fr-busy { display: inline-flex; align-items: center; gap: 10px; color: var(--fr-text-2); }
+  .fr-busy::before, .fr-button[aria-busy=true]::before { content: ""; flex: none; width: 16px; height: 16px; border: 2px solid var(--fr-rest); border-top-color: var(--fr-accent); border-radius: 50%; animation: fr-turn 900ms linear infinite; }
+  .fr-button[aria-busy=true]::before { border-color: transparent; border-top-color: currentColor; border-right-color: currentColor; }
+
+  /* ---------- empty state ---------- */
+
+  .fr-empty { display: grid; justify-items: center; gap: var(--fr-space-2); padding: 26px 24px; text-align: center; }
+  .fr-panel .fr-empty { border-radius: var(--fr-corner-control); background: none; }
+  .fr-empty > .fr-icon { color: var(--fr-text-2); }
+  .fr-empty p { max-width: 24rem; color: var(--fr-text-2); font-size: var(--fr-text-size-note); line-height: var(--fr-line-note); }
+
+  /* ---------- canvas and step card ----------
+     <main class="fr-work"><div class="fr-studio">
+       <div class="fr-canvas">
+         <div class="fr-canvas-scroll"> <div style="position: relative; width: 748px; height: 480px"> <button class="fr-step"> .. </button> </div> </div>
+         <div class="fr-canvas-bar"> name of the workflow, main button </div>
+         <div class="fr-tools"> .. </div>
+       </div>
+       <aside class="fr-inspector"> .. </aside>
+     </div></main>
+     The steps scroll. The bar on top and the tools do not. */
+
+  .fr-studio { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) var(--fr-width-inspector); }
+  .fr-canvas { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; }
+  .fr-canvas-bar { position: absolute; z-index: var(--fr-layer-raised); inset: 20px 20px auto 44px; display: flex; flex-wrap: wrap; align-items: center; gap: var(--fr-space-1) 10px; pointer-events: none; }
+  .fr-canvas-bar > * { pointer-events: auto; }
+  .fr-canvas-bar :is(h1, p) { background: var(--fr-clear); box-shadow: 0 0 0 5px var(--fr-clear); }
+  .fr-canvas-bar h1 { font-size: var(--fr-text-size-large); line-height: var(--fr-line-large); letter-spacing: -.01em; }
+  .fr-canvas-bar > .fr-button { margin-inline-start: auto; }
+  .fr-canvas-scroll { overflow: auto; background: radial-gradient(circle, var(--fr-rest) 1px, transparent 1.2px) 0 0 / 22px 22px; }
+  .fr-inspector { display: flex; flex-direction: column; gap: var(--fr-space-4); min-width: 0; padding: 22px var(--fr-space-5); border-inline-start: 1px solid var(--fr-line); overflow: auto; background: linear-gradient(155deg, var(--fr-haze), var(--fr-haze-end) 70%) var(--fr-frost); }
+  .fr-step { position: relative; display: block; width: 11.875rem; padding: 12px 14px; border: 1px solid var(--fr-edge); border-radius: var(--fr-corner-panel); background: linear-gradient(155deg, var(--fr-haze), var(--fr-haze-end) 70%) var(--fr-frost); color: var(--fr-text); text-align: start; cursor: grab; user-select: none; }
+  .fr-canvas .fr-step { position: absolute; }
+  .fr-step:hover { border-color: var(--fr-control); background: linear-gradient(var(--fr-hover), var(--fr-hover)), linear-gradient(155deg, var(--fr-haze), var(--fr-haze-end) 70%) var(--fr-frost); }
+  .fr-step:active { background: linear-gradient(var(--fr-press), var(--fr-press)), linear-gradient(155deg, var(--fr-haze), var(--fr-haze-end) 70%) var(--fr-frost); cursor: grabbing; }
+  .fr-step:is([aria-selected=true], [aria-pressed=true], [data-state=selected]) { background: var(--fr-clear); border-color: var(--fr-control); border-top-left-radius: calc(var(--fr-corner-sweep) * 2 / 3); padding-left: 20px; }
+  @supports (mask-composite: exclude) { .fr-step:is([aria-selected=true], [aria-pressed=true], [data-state=selected]) { border-color: transparent; } }
+  .fr-step-kind { display: flex; align-items: center; gap: 7px; color: var(--fr-text-2); font-size: var(--fr-text-size-small); line-height: var(--fr-line-small); }
+  .fr-step-kind > :last-child:not(:first-child) { margin-inline-start: auto; }
+  .fr-step:is([aria-selected=true], [aria-pressed=true], [data-state=selected]) .fr-step-kind > .fr-icon:first-child { color: var(--fr-accent); }
+  .fr-step-name { display: block; margin: 7px 0 3px; font-weight: var(--fr-weight-strong); line-height: 1.125rem; }
+  .fr-step-fact { display: block; color: var(--fr-text-2); font-size: var(--fr-text-size-small); line-height: var(--fr-line-small); }
+  .fr-step[data-state=problem] { border-color: var(--fr-danger); }
+  .fr-port { position: absolute; width: 9px; height: 9px; border: 1.5px solid var(--fr-control); border-radius: 50%; background: var(--fr-clear); }
+  /* In an svg over the canvas. A line that ran is whole, one that did not is dashed. */
+  .fr-wire { fill: none; stroke: var(--fr-control); stroke-width: 1.5; stroke-dasharray: 3 5; }
+  .fr-wire[data-state=ran] { stroke: var(--fr-accent); stroke-dasharray: none; }
+  /* The arrow head, a closed path in the same svg */
+  .fr-wire-end { fill: var(--fr-control); }
+  .fr-wire-end[data-state=ran] { fill: var(--fr-accent); }
+  .fr-port[data-state=ran] { border-color: var(--fr-accent); }
+  /* Buttons that float over the canvas */
+  .fr-tools { position: absolute; z-index: var(--fr-layer-raised); display: flex; align-items: center; gap: var(--fr-space-1); padding: 2px; border: 1px solid var(--fr-edge); border-radius: var(--fr-corner-control); background: var(--fr-over); }
+
+  /* ---------- picked, and under the pointer ----------
+     The glass stays clear and the outline stays. The same two steps are laid over it. */
+
+  .fr-nav-link[aria-current]:not([aria-current=false]):hover, .fr-button[aria-pressed=true]:not(:disabled):hover, .fr-tab:is([aria-selected=true], [aria-pressed=true], [data-state=active]):hover, .fr-chip:is([aria-pressed=true], [data-state=on]):hover, .fr-row-pick:is([aria-selected=true], [aria-pressed=true], [aria-current=true]):hover, .fr-step:is([aria-selected=true], [aria-pressed=true], [data-state=selected]):hover, .fr-table tbody tr[aria-selected=true]:hover > * { background: linear-gradient(var(--fr-hover), var(--fr-hover)) var(--fr-clear); }
+  .fr-nav-link[aria-current]:not([aria-current=false]):active, .fr-button[aria-pressed=true]:not(:disabled):active, .fr-tab:is([aria-selected=true], [aria-pressed=true], [data-state=active]):active, .fr-chip:is([aria-pressed=true], [data-state=on]):active, .fr-row-pick:is([aria-selected=true], [aria-pressed=true], [aria-current=true]):active, .fr-step:is([aria-selected=true], [aria-pressed=true], [data-state=selected]):active, .fr-table tbody tr[aria-selected=true]:active > * { background: linear-gradient(var(--fr-press), var(--fr-press)) var(--fr-clear); }
+
+  /* ---------- code and paths ---------- */
+
+  .fr-path, .fr-code, .fr-code-block { font-family: var(--fr-font-mono); font-size: var(--fr-text-size-small); line-height: 1.125rem; letter-spacing: -.01em; font-variant-ligatures: none; }
+  .fr-path { overflow-wrap: anywhere; }
+  .fr-code { padding: 1px 5px; border: 1px solid var(--fr-line); border-radius: var(--fr-corner-check); overflow-wrap: anywhere; }
+  .fr-code-block { padding: var(--fr-space-3) var(--fr-space-4); border: 1px solid var(--fr-edge); border-radius: var(--fr-corner-control); background: var(--fr-clear); overflow: auto; white-space: pre; tab-size: 2; }
+
+  /* ---------- motion ---------- */
+
+  @keyframes fr-appear { from { opacity: 0; } }
+  @keyframes fr-rise { from { opacity: 0; transform: translateY(6px); } }
+  @keyframes fr-wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+  @keyframes fr-turn { to { rotate: 1turn; } }
+
+  /* ---------- middle and narrow windows, and zoom ----------
+     Only on a screen: paper is narrow too, but a printed table must keep every column. */
+
+  @media screen and (max-width: 61.25em) {
+    .fr-columns { grid-template-columns: minmax(0, 1fr); }
+    .fr-panel-head > .fr-grow { flex-basis: 12rem; }
+    .fr-studio { grid-template: minmax(21rem, 1fr) auto / minmax(0, 1fr); overflow: auto; }
+    .fr-inspector { border-inline-start: 0; border-top: 1px solid var(--fr-line); overflow: visible; }
+    .fr-job { grid-template-columns: minmax(0, 1fr) auto; padding-inline-start: var(--fr-space-4); }
+    .fr-job > :is(.fr-parts, .fr-progress) { grid-column: 1 / -1; }
+    .fr-job > .fr-job-acts, .fr-job:has(> :is(.fr-parts, .fr-progress)) > .fr-job-acts { grid-area: 1 / 2; }
+    .fr-job > .fr-num { grid-area: 3 / 1; text-align: start; }
+    .fr-job > .fr-num ~ .fr-num { grid-column: 2; text-align: end; }
+  }
+  @media screen and (max-width: 47.5em) {
+    .fr-app { grid-template: auto minmax(0, 1fr) auto / auto minmax(0, 1fr); }
+    .fr-brand { grid-area: 1 / 1; min-height: 3.25rem; padding-inline-start: var(--fr-space-4); }
+    .fr-top { grid-area: 1 / 2; justify-content: flex-end; padding: 0 var(--fr-space-1); }
+    .fr-top-end { gap: 0; }
+    .fr-search:not([data-state=open]), .fr-search > .fr-key { display: none; }
+    .fr-search-open, .fr-search-close { display: inline-flex; }
+    .fr-search[data-state=open] { position: absolute; z-index: var(--fr-layer-raised); inset: 7px var(--fr-space-3) auto; width: auto; padding-inline-end: 3px; }
+    .fr-work { grid-area: 2 / 1 / auto / -1; border-top-left-radius: calc(var(--fr-corner-sweep) * 2 / 3); }
+    .fr-work::after { display: none; }
+    .fr-scroll { padding: var(--fr-space-4); scrollbar-gutter: auto; }
+    /* The sidebar becomes a bar at the bottom, every item with its word */
+    .fr-side { grid-area: 3 / 1 / auto / -1; flex-direction: row; gap: 2px; padding: 6px var(--fr-space-2); border-top: 1px solid var(--fr-edge); overflow: visible; }
+    .fr-side > .fr-nav { display: contents; }
+    .fr-side-text, .fr-nav-title, .fr-nav-extra, .fr-nav-count { display: none; }
+    .fr-nav-link { flex: 1 1 min-content; width: auto; flex-direction: column; justify-content: center; gap: 3px; min-width: min-content; min-height: 3.125rem; padding: 0 2px; font-size: var(--fr-text-size-small); line-height: 1rem; text-align: center; }
+    .fr-nav-link > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+    .fr-nav-more { display: flex; }
+    .fr-panel-main { padding: var(--fr-space-5) var(--fr-space-4) var(--fr-space-5) 24px; }
+    .fr-panel-head, .fr-panel-body, .fr-panel-foot { padding-inline: var(--fr-space-4); }
+    .fr-squares { grid-template-rows: repeat(10, auto); }
+    .fr-scrim { padding: 10px; }
+    .fr-dialog { max-height: calc(100dvh - 20px); }
+    .fr-dialog-head { padding: 18px var(--fr-space-4) var(--fr-space-2) 26px; }
+    .fr-dialog-head > .fr-field { flex: 1 1 100%; }
+    .fr-dialog-body { padding-inline: 10px; }
+    .fr-dialog-small .fr-dialog-body { padding-inline: 26px var(--fr-space-4); }
+    .fr-dialog-foot { padding: var(--fr-space-3); }
+    .fr-dialog-foot > .fr-button { flex: 1 1 auto; }
+    .fr-notice { flex-wrap: wrap; }
+    .fr-notice > .fr-grow { flex-basis: 12rem; }
+    .fr-panel-list { padding: 0; }
+    .fr-group > .fr-panel-head { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; row-gap: 0; padding: 7px 6px 7px 14px; }
+    .fr-group-facts { grid-area: 2 / 3 / auto / -1; flex-wrap: wrap; justify-content: flex-start; row-gap: 0; padding-inline-end: var(--fr-space-2); }
+    .fr-group-facts > .fr-path { flex: 1 0 100%; }
+    .fr-group-facts > :last-child:not(:only-child) { min-width: 0; }
+    .fr-group > .fr-list { padding-inline: 14px; }
+    .fr-canvas-bar { inset: var(--fr-space-4) var(--fr-space-4) auto 28px; }
+    .fr-table :is(th, td) { padding-inline: var(--fr-space-2); }
+    .fr-setting:has(> :is(.fr-field, .fr-tabs, .fr-button)) { flex-wrap: wrap; padding-block: 13px; }
+    .fr-setting:has(> :is(.fr-field, .fr-tabs, .fr-button)) > :first-child { flex-basis: 100%; }
+    .fr-setting > .fr-field { flex: 1; width: 100%; }
+    .fr-report { padding: var(--fr-space-4); }
+    /* There is room below, so a long name is not cut */
+    .fr-cut:not(.fr-step *) { white-space: normal; overflow-wrap: anywhere; }
+    /* Words at the end of a row go to a line of their own under the name */
+    .fr-row:has(> .fr-below) { flex-wrap: wrap; row-gap: 2px; }
+    .fr-row > .fr-below { flex-basis: 100%; order: 1; padding-inline-start: 30px; }
+    .fr-head > .fr-below { flex-basis: 100%; order: 1; }
+    .fr-panel-head > .fr-below { flex-basis: 100%; padding-inline-start: 30px; text-align: start; }
+    .fr-toasts { bottom: calc(3.125rem + 13px + var(--fr-space-3)); }
+    /* Only for something that can be read elsewhere on the same page */
+    .fr-hide-narrow { display: none; }
+  }
+  /* A low window, or 400% zoom: the whole page scrolls instead of a small hole in the middle */
+  @media screen and (max-height: 28.75em) {
+    .fr-app { height: auto; min-height: 100dvh; grid-template-rows: auto auto 1fr; }
+    .fr-work { overflow: visible; }
+    .fr-scroll { height: auto; overflow: visible; }
+    .fr-studio { height: auto; }
+    .fr-canvas { min-height: 21rem; }
+    .fr-table-long:not(:has(> .fr-table-fixed)) { max-height: none; }
+    .fr-table-long:not(:has(> .fr-table-fixed)) thead { position: static; }
+    /* Rows made on demand are counted from the top of this box, so it stays a box */
+    .fr-table-long:has(> .fr-table-fixed) { max-height: calc(100dvh - 1rem); }
+    .fr-dialog, dialog.fr-dialog { overflow: auto; border-color: var(--fr-control); }
+    .fr-dialog::after { display: none; }
+    .fr-dialog-body { flex: none; overflow: visible; }
+  }
+  @media screen and (max-height: 28.75em) and (min-width: 47.51em) {
+    .fr-app { grid-template-rows: var(--fr-height-bar) 1fr; }
+    .fr-side { position: sticky; top: 0; align-self: start; max-height: 100dvh; }
+    .fr-side-end, .fr-app-rail .fr-nav ~ .fr-nav { margin-top: 0; }
+  }
+  @media screen and (max-height: 28.75em) and (max-width: 47.5em) {
+    .fr-side { grid-row: 2; border-top: 0; }
+    .fr-work { grid-row: 3; }
+    .fr-toasts { bottom: var(--fr-space-4); }
+    .fr-menu-more { position: absolute; inset: calc(3.25rem + 3.125rem + 13px + var(--fr-space-1)) var(--fr-space-2) auto auto; }
+  }
+
+  /* ---------- what the person asked the system for ---------- */
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after, *::backdrop { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .fr-scrim, .fr-dialog::backdrop { background: var(--fr-scrim-solid); backdrop-filter: none; }
+  }
+  @media (forced-colors: active) {
+    /* The system picks the colours. Every shape that was only a colour gets an outline or a system colour. */
+    .fr-panel::after, .fr-nav-link::after, .fr-step::after, .fr-work::before, .fr-work::after { display: none; }
+    .fr-panel, .fr-step, .fr-button, .fr-toast, .fr-dialog, .fr-tab:is([aria-selected=true], [aria-pressed=true], [data-state=active]) { border-color: ButtonText; }
+    /* An svg keeps a colour of its own, so take that away: icons then follow the words beside them */
+    .fr-icon { color: inherit !important; }
+    .fr-work { border: 0 solid CanvasText; border-width: 1px 0 0 1px; }
+    .fr-button-main, .fr-button-risk-final { border: 2px solid Highlight; }
+    .fr-button:is(:disabled, [aria-disabled=true]), .fr-field:is(:disabled, :has(> input:disabled)) { border-color: GrayText; color: GrayText; }
+    .fr-nav-link[aria-current]:not([aria-current=false]), .fr-tab:is([aria-selected=true], [aria-pressed=true], [data-state=active]), .fr-button[aria-pressed=true], .fr-chip:is([aria-pressed=true], [data-state=on]), .fr-row-pick:is([aria-selected=true], [aria-pressed=true], [aria-current=true]), .fr-step:is([aria-selected=true], [aria-pressed=true], [data-state=selected]) { outline: 2px solid Highlight; outline-offset: -2px; }
+    .fr-table tbody tr[aria-selected=true] { outline: 2px solid Highlight; outline-offset: -2px; }
+    :where(.fr) :focus-visible { outline: 3px solid CanvasText; outline-offset: 2px; }
+    .fr-menu-item:is(:focus-visible, [data-highlighted]) { outline: 2px solid Highlight; }
+    select.fr-field { appearance: auto; background-image: none; }
+    .fr-timeline-pane { border-color: Highlight; }
+    .fr-timeline-pane::after { display: none; }
+    .fr-timeline-bars > i { background: GrayText; forced-color-adjust: none; }
+    .fr-timeline-bars > i[data-state=in] { background: Highlight; }
+    .fr-timeline-handle:is(*, :hover)::after { background: CanvasText; forced-color-adjust: none; }
+    .fr-secret { border-color: CanvasText; }
+    .fr-wire:is(*, [data-state=ran]) { stroke: CanvasText; }
+    .fr-wire-end:is(*, [data-state=ran]) { fill: CanvasText; }
+    .fr-port:is(*, [data-state=ran]) { border-color: CanvasText; }
+    .fr-progress, .fr-strip > i, .fr-strip-words i, .fr-squares > i, .fr-level > i { border: 1px solid CanvasText; }
+    .fr-progress:is(*, [data-state=done], [data-state=problem]) > i, .fr-strip > i:not([data-state=rest]), .fr-strip-words i:not([data-state=rest]), .fr-squares > i[data-state=done], :is(.fr-check, .fr-switch):is(:checked, :indeterminate:not([type=radio]), [data-state=checked], [data-state=indeterminate]):is(*, :hover, :active) { background: Highlight; forced-color-adjust: none; }
+    .fr-progress[data-state=paused] > i { background: GrayText; forced-color-adjust: none; }
+    .fr-squares > i[data-state=now], .fr-switch::after, .fr-level > i:first-child, .fr-level:is([data-level="2"], [data-level="3"], [data-level="4"]) > i:nth-child(2), .fr-level:is([data-level="3"], [data-level="4"]) > i:nth-child(3), .fr-level[data-level="4"] > i:nth-child(4) { background: CanvasText; forced-color-adjust: none; }
+    .fr-check:is(:checked, [data-state=checked])::after { border-color: HighlightText; }
+    .fr-check:is(:indeterminate:not([type=radio]), [data-state=indeterminate], [type=radio]:checked)::after, .fr-switch:is(:checked, [data-state=checked])::after { background: HighlightText; }
+    :is(.fr-check, .fr-switch):is(:disabled, [data-disabled]):is(*, :checked, :indeterminate, [data-state]):is(*, :hover, :active) { background: Canvas; border-color: GrayText; }
+    .fr-check:disabled:is(*, :checked, [data-state])::after { border-color: GrayText; }
+    .fr-switch:disabled:is(*, :checked, [data-state])::after { background: GrayText; }
+    .fr-busy::before, .fr-button[aria-busy=true]::before { border-color: GrayText; border-top-color: Highlight; }
+  }
+
+  /* ---------- paper ----------
+     The tokens are already the light ones. The frame goes away, the content flows over pages. */
+
+  @media print {
+    @page { margin: 16mm 14mm; }
+    :where(.fr), .fr-app, .fr-work { background: none; }
+    .fr-app, .fr-work, .fr-scroll, .fr-page, .fr-columns { display: block; height: auto; max-width: none; padding: 0; overflow: visible; border: 0; }
+    .fr-stack { display: block; }
+    .fr-page > * + *, .fr-stack > * + *, .fr-columns > * + * { margin-top: var(--fr-space-4); }
+    .fr-brand { padding: 0 0 var(--fr-space-4); }
+    .fr-top, .fr-side, .fr-skip, .fr-toasts, .fr-tools, .fr-scrim, .fr-menu, .fr-tip, .fr-button, .fr-timeline-handle, .fr-table-gap, .fr-table-wrap .fr-check, .fr-work::before, .fr-work::after, .fr-hide-print { display: none; }
+    .fr-panel, .fr-panel-main { background: none; border: 1px solid var(--fr-edge); break-inside: auto; }
+    .fr-panel::after, .fr-timeline-pane::after { display: none; }
+    .fr-timeline-pane { border-color: var(--fr-control); }
+    .fr-panel-head, h1, h2, h3 { break-after: avoid; }
+    .fr-table-wrap { max-height: none; overflow: visible; }
+    .fr-table-fixed { table-layout: auto; min-width: 0 !important; }
+    .fr-table-fixed col { width: auto !important; }
+    .fr-table-fixed :is(th, td):not(.fr-num) { white-space: normal; }
+    .fr-table-long thead { position: static; background: none; }
+    .fr-table thead { display: table-header-group; }
+    .fr-table tr, .fr-row, .fr-notice, .fr-facts > *, .fr-strip, .fr-squares { break-inside: avoid; }
+    .fr-list-long > * { content-visibility: visible; }
+    .fr-cut { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+    .fr-code-block { white-space: pre-wrap; overflow-wrap: anywhere; }
+    /* Bars, squares and levels are only colour, so ask the printer to keep it */
+    .fr-timeline-bars > i, .fr-progress, .fr-progress > i, .fr-strip > i, .fr-strip-words i, .fr-squares > i, .fr-level > i { print-color-adjust: exact; }
+    .fr-page a[href^=http]::after { content: " (" attr(href) ")"; overflow-wrap: anywhere; }
+  }
+}
